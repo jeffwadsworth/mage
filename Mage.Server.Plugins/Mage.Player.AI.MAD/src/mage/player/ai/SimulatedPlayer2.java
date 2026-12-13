@@ -3,11 +3,15 @@ package mage.player.ai;
 import mage.MageObject;
 import mage.abilities.Ability;
 import mage.abilities.ActivatedAbility;
+import mage.abilities.Mode;
 import mage.abilities.common.PassAbility;
 import mage.abilities.costs.mana.ManaCost;
 import mage.abilities.costs.mana.ManaCostsImpl;
 import mage.abilities.costs.mana.VariableManaCost;
 import mage.abilities.effects.Effect;
+import mage.abilities.effects.common.continuous.BoostTargetEffect;
+import mage.abilities.effects.common.continuous.GainAbilityTargetEffect;
+import mage.abilities.effects.common.counter.AddCountersTargetEffect;
 import mage.constants.Zone;
 import mage.constants.Outcome;
 import mage.game.Game;
@@ -113,7 +117,54 @@ public final class SimulatedPlayer2 extends ComputerPlayer {
                 allActions.addAll(options);
             }
         }
+        // Filter after expanding options, including the untargeted fallback.
+        // Dropping the last option earlier would reintroduce the raw ability.
+        Set<UUID> opponents = game.getOpponents(playerId);
+        allActions.removeIf(play -> helpsOpponent(play, opponents, game));
         return allActions;
+    }
+
+    private static boolean helpsOpponent(Ability play, Set<UUID> opponents, Game game) {
+        if (play.getModes().getSelectedModes().isEmpty()) {
+            return helpsOpponent(play.getModes().getMode(), opponents, game);
+        }
+        for (UUID id : play.getModes().getSelectedModes()) {
+            if (helpsOpponent(play.getModes().get(id), opponents, game)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean helpsOpponent(Mode mode, Set<UUID> opponents, Game game) {
+        if (mode == null || mode.getTargets().isEmpty() || mode.getEffects().isEmpty()) {
+            return false;
+        }
+        // Generic Benefit may describe the caster (e.g. Ride Down destroys
+        // the target). Require recipient-specific effects in that case.
+        for (Effect effect : mode.getEffects()) {
+            Outcome outcome = effect.getOutcome();
+            if (!outcome.isGood() || outcome.anyTargetHasSameValue() || outcome == Outcome.Neutral
+                    || (outcome == Outcome.Benefit && !(effect instanceof BoostTargetEffect)
+                    && !(effect instanceof GainAbilityTargetEffect) && !(effect instanceof AddCountersTargetEffect))) {
+                return false;
+            }
+        }
+        for (Target target : mode.getTargets()) {
+            if (target.isNotTarget()) {
+                continue;
+            }
+            if (!target.isChosen(game)) {
+                return true;
+            }
+            for (UUID id : target.getTargets()) {
+                Permanent permanent = game.getPermanent(id);
+                if (opponents.contains(permanent == null ? id : permanent.getControllerId())) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     @Override

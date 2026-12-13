@@ -2,11 +2,9 @@ package mage.player.ai;
 
 import mage.abilities.Ability;
 import mage.abilities.ActivatedAbility;
-import mage.abilities.SpellAbility;
 import mage.abilities.StaticAbility;
 import mage.abilities.common.PassAbility;
 import mage.constants.PhaseStep;
-import mage.constants.Zone;
 import mage.abilities.effects.RestrictionEffect;
 import mage.game.Game;
 import mage.game.combat.CombatGroup;
@@ -34,6 +32,7 @@ final class MadTurnSearch {
     private boolean deeper;
     private boolean interrupted;
     private boolean completedDepth;
+    private Integer rootPass;
     private final Set<String> path = new HashSet<>();
     private volatile Result published;
     // State summaries omit some card-specific history. Cache ordering hints
@@ -299,14 +298,18 @@ final class MadTurnSearch {
             return value == null ? null : new Result(new PassAbility(), null, value);
         }
         String hint = preferred.get(position);
+        // Always establish the live pass baseline before publishing a play.
+        // A cached action may be obsolete or the search may time out.
         if (hint != null) {
-            for (int i = 0; i < moves.size(); i++) {
+            int first = root && decision.plays != null ? 1 : 0;
+            for (int i = first; i < moves.size(); i++) {
                 if (hint.equals(moves.get(i).key())) {
-                    moves.add(0, moves.remove(i));
+                    moves.add(first, moves.remove(i));
                     break;
                 }
             }
         }
+        Integer previousPass = rootPass;
         Result best = null;
         for (Result move : moves) {
             if (exhausted() || interrupted) {
@@ -338,19 +341,22 @@ final class MadTurnSearch {
             if (value == null || interrupted) {
                 continue;
             }
+            boolean winning = value == (maximize ? GameStateEvaluator2.WIN_GAME_SCORE : GameStateEvaluator2.LOSE_GAME_SCORE);
+            if (root && move.play instanceof PassAbility) {
+                rootPass = value;
+            }
+            // A deeper pass may postpone the same sequence until later.
+            // Compare with passing on the same remaining action budget
+            // (one less), or retain an already proven first move.
             boolean main = game.getTurnStepType() == PhaseStep.PRECOMBAT_MAIN
                     || game.getTurnStepType() == PhaseStep.POSTCOMBAT_MAIN;
-            boolean winning = value == (maximize ? GameStateEvaluator2.WIN_GAME_SCORE : GameStateEvaluator2.LOSE_GAME_SCORE);
-            // Prefer an equivalent immediate play in main phases when
-            // it uses a card in hand or improved the previous iteration.
-            boolean usefulNow = root && published != null && !(published.play instanceof PassAbility)
-                    && move.play != null && move.key().equals(published.key());
-            boolean preferNow = (winning || (main && (move.play instanceof SpellAbility || usefulNow
-                    || (move.play != null && move.play.getZone() == Zone.HAND))))
-                    && best != null && best.play instanceof PassAbility;
-            boolean defer = !winning && !main && move.play instanceof PassAbility;
+            boolean provenPlay = root && completedDepth && (main || winning)
+                    && value != GameStateEvaluator2.LOSE_GAME_SCORE
+                    && move.play != null && best != null && best.play instanceof PassAbility
+                    && ((previousPass != null && value > previousPass)
+                    || (published != null && published.value <= value && move.key().equals(published.key())));
             if (best == null || (maximize ? value > best.value : value < best.value)
-                    || (value == best.value && (preferNow || defer))) {
+                    || (value == best.value && (provenPlay || move.play instanceof PassAbility))) {
                 best = new Result(move.play, move.plan, value);
                 if (root && !completedDepth) {
                     published = best;

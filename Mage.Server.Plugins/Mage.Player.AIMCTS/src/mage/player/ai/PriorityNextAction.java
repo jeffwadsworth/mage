@@ -2,29 +2,65 @@ package mage.player.ai;
 
 import mage.abilities.Ability;
 import mage.abilities.ActivatedAbility;
+import mage.abilities.PlayLandAbility;
+import mage.abilities.common.PassAbility;
 import mage.game.Game;
+import mage.players.Player;
+import mage.target.Target;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.UUID;
 
-public class PriorityNextAction implements MCTSNodeNextAction{
+final class PriorityNextAction extends MCTSNodeNextAction {
+    private final ActivatedAbility ability;
+
+    PriorityNextAction(UUID actor, ActivatedAbility ability) {
+        super(actor, describe(ability));
+        this.ability = ability;
+    }
+
+    private static String describe(ActivatedAbility ability) {
+        if (ability instanceof PassAbility) {
+            return "pass";
+        }
+        StringBuilder key = new StringBuilder("activate/").append(ability.getSourceId())
+                .append('/').append(ability.getOriginalId()).append('/').append(ability.getManaCostsToPay().getText());
+        ability.getManaCostsToPay().getVariableCosts().forEach(cost -> key.append("/X=").append(cost.getAmount()));
+        for (UUID id : ability.getModes().getSelectedModes()) {
+            key.append('/').append(id);
+            appendTargets(key, ability.getModes().get(id).getTargets());
+        }
+        appendTargets(key, ability.getCosts().getTargets());
+        return key.toString();
+    }
+
+    private static void appendTargets(StringBuilder key, Iterable<Target> targets) {
+        for (Target target : targets) {
+            key.append('/');
+            for (UUID id : target.getTargets()) {
+                key.append(id).append(':').append(target.getTargetAmount(id)).append(',');
+            }
+        }
+    }
+
+    static List<MCTSNodeNextAction> choices(MCTSPlayer player, Game game) {
+        List<MCTSNodeNextAction> actions = new ArrayList<>();
+        for (Ability option : player.getPlayableOptions(game)) {
+            actions.add(new PriorityNextAction(player.getId(), (ActivatedAbility) option));
+        }
+        actions.sort((a, b) -> Boolean.compare(((PriorityNextAction) b).ability instanceof PlayLandAbility,
+                ((PriorityNextAction) a).ability instanceof PlayLandAbility));
+        return actions;
+    }
 
     @Override
-    public List<MCTSNode> performNextAction(MCTSNode node, MCTSPlayer player, Game game, String fullStateValue) {
-        List<MCTSNode> children = new ArrayList<>();
-        List<Ability> abilities;
-        if (!MCTSNode.USE_ACTION_CACHE)
-            abilities = player.getPlayableOptions(game);
-        else
-            abilities = MCTSNode.getPlayables(player, fullStateValue, game);
-        for (Ability ability: abilities) {
-            Game sim = game.createSimulationForAI();
-            MCTSPlayer simPlayer = (MCTSPlayer) sim.getPlayer(player.getId());
-            simPlayer.activateAbility((ActivatedAbility)ability, sim);
-            sim.resume();
-            children.add(new MCTSNode(node, sim, ability));
-        }
+    boolean isPass() {
+        return ability instanceof PassAbility;
+    }
 
-        return children;
+    @Override
+    boolean apply(Player player, Game game) {
+        return player.activateAbility((ActivatedAbility) ability.copy(), game);
     }
 }

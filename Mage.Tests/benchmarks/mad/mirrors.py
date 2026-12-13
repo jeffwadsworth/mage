@@ -6,6 +6,7 @@ root. Both pinned commits must exist locally (fetch the fork's master and
 feature/monte-carlo-ai branches). No network or checkout changes are made here.
 
 python Mage.Tests/benchmarks/mad/mirrors.py
+The default series scores 20 games per rival, swapping seats within each pair.
 Supply a custom sequence such as O0 O1 M0 M1 to run a subset.
 O = original MAD, M = Monte Carlo. Even numbers put current MAD first.
 Tens select red, blue, green or white. M8 and O9 are unscored warm-ups.
@@ -27,7 +28,13 @@ ROOT = TESTS.parent
 OUTPUT = TESTS / "target" / "mirrors"
 ORIGINAL = "964d8487a099331d6fa091d4cde3460878879935"
 MONTE = "54ccbd68b32f9d018195b1053a60bbce4b031583"
-SERIES = "M8 O9 O0 O1 M1 M0 M2 M3 O3 O2 O4 O5 M5 M4 O30 O31 M31 M30 M20 M21 O21 O20 O10 O11 M11 M10"
+# Keep the earlier 12 matches per rival, then add four midrange,
+# two creature and two control mirrors per rival. Reverse seats in each pair.
+SERIES = (
+    "M8 O9 O0 O1 M1 M0 M2 M3 O3 O2 O4 O5 M5 M4 "
+    "O30 O31 M31 M30 M20 M21 O21 O20 O10 O11 M11 M10 "
+    "O22 O23 M23 M22 M24 M25 O25 O24 O32 O33 M33 M32 M12 M13 O13 O12"
+)
 
 
 def git(*args):
@@ -57,6 +64,8 @@ def sources(folder):
 def summarize(log):
     libraries = {}
     times = {}
+    results = {}
+    decisions = {}
     for line in log.read_text(encoding="utf8").splitlines():
         if not line.startswith("@"):
             continue
@@ -65,6 +74,7 @@ def summarize(log):
             code = data
             seat = 0
             turns = {}
+            calls = attacks = 0
         elif event == "DECK":
             cards = data.split(" ", 1)[1]
             key = (int(code[1:]) // 2, seat)
@@ -75,17 +85,33 @@ def summarize(log):
             turn, active, _ = data.split()
             turns[turn] = [active, 0]
         elif event == "D":
-            turn, bot, _, elapsed, _ = data.split(" ", 4)
+            turn, bot, action, elapsed, _ = data.split(" ", 4)
+            if bot == "New" and action == "A":
+                calls += 1
             if bot == turns[turn][0]:
                 turns[turn][1] += int(elapsed)
+        elif event == "LOG" and data.startswith("New attacks "):
+            attacks += 1
         elif event == "END":
             if not data.endswith("errors=0") or seat != 2:
                 raise RuntimeError(data)
             if code in ("M8", "O9"):
                 continue
-            print(data)
+            rival = "Old" if code[0] == "O" else "MC"
+            deck = ("red", "blue", "green", "white")[int(code[1:]) // 10]
+            winner = data.split()[2] if " is the winner" in data else "draw"
+            for group in [(rival, deck), (rival, "all")]:
+                record = results.setdefault(group, [0, 0, 0])
+                record[("New", rival, "draw").index(winner)] += 1
+                totals = decisions.setdefault(group, [0, 0])
+                totals[0] += attacks
+                totals[1] += calls
+            print(data, "MAD attacks / attacker decisions", attacks, "/", calls)
             for bot, elapsed in turns.values():
                 times.setdefault((code[0], bot), []).append(elapsed)
+    for group, record in sorted(results.items()):
+        print(*group, "MAD wins/losses/draws", *record,
+              "attacks / attacker decisions", *decisions[group])
     for key, samples in sorted(times.items()):
         print(*key, len(samples), "own turns, thinking ms, mean/median/max",
               round(statistics.mean(samples), 1), statistics.median(samples), max(samples))

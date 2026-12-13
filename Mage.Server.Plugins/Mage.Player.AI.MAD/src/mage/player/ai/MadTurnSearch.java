@@ -40,6 +40,7 @@ final class MadTurnSearch {
     // only, never reuse scores or abilities from another game instance.
     private final Map<String, String> preferred;
     private boolean checkDefense;
+    private boolean preview;
     private boolean counterattack;
     private boolean combatFinished;
 
@@ -119,7 +120,10 @@ final class MadTurnSearch {
         Decision root = new Decision(perspective, Boolean.TRUE.equals(attack), plays);
         // Depth counts voluntary actions, never passes or phase changes.
         for (int depth = 0; depth <= maxDepth && !exhausted(); depth++) {
-            deeper = false;
+            // On a crowded battlefield, finish a small but diverse set of
+            // lines before expanding the lists. Keep its result on timeout.
+            preview = attack != null && depth == 0 && crowded(game);
+            deeper = preview;
             Result result = choose(game, root, depth, Integer.MIN_VALUE, Integer.MAX_VALUE, true);
             if (interrupted || result == null) {
                 break;
@@ -194,6 +198,9 @@ final class MadTurnSearch {
         if (game.isPaused() && !combatFinished) {
             return null;
         }
+        if (counterattack && !game.checkIfGameIsOver()) {
+            return 0; // any surviving defense refutes forced lethal
+        }
         int score = evaluate(game, perspective);
         if (counterattack || !checkDefense || game.checkIfGameIsOver() || exhausted()) {
             return score;
@@ -230,13 +237,15 @@ final class MadTurnSearch {
             }
             Integer value;
             if (pending != null) {
-                Result result = choose(reply, pending, 0, Integer.MIN_VALUE, Integer.MAX_VALUE, false);
+                Result result = choose(reply, pending, 0, GameStateEvaluator2.LOSE_GAME_SCORE,
+                        GameStateEvaluator2.LOSE_GAME_SCORE + 1, false);
                 value = result == null ? null : result.value;
             } else {
                 value = scoreLeaf(reply);
             }
-            if (value != null && (value == GameStateEvaluator2.LOSE_GAME_SCORE
-                    || value == GameStateEvaluator2.WIN_GAME_SCORE)) {
+            // The narrow window proves only a loss. A cutoff on survival
+            // does not prove a win for the player considering the attack.
+            if (value != null && value == GameStateEvaluator2.LOSE_GAME_SCORE) {
                 return value;
             }
             return score;
@@ -475,6 +484,9 @@ final class MadTurnSearch {
             }
         }
 
+        if (options.isEmpty()) {
+            return Collections.singletonList(Collections.emptyMap());
+        }
         // Expand each edge once. Different orders of the same set of blocks
         // are equivalent. Keep hold and full deployment even on wide boards.
         List<Map<UUID, List<UUID>>> plans = new ArrayList<>();
@@ -527,6 +539,171 @@ final class MadTurnSearch {
                     .thenComparingInt(plan -> plan.keySet().stream()
                             .mapToInt(id -> game.getPermanent(id).getPower().getValue()).sum()));
         }
+        if (crowded(game)) {
+            return prioritize(game, actor, attack, options, plans, full);
+        }
         return plans;
+    }
+
+    private static boolean crowded(Game game) {
+        int creatures = 0;
+        for (Permanent permanent : game.getBattlefield().getAllActivePermanents()) {
+            if (permanent.isCreature(game) && ++creatures >= 6) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private List<Map<UUID, List<UUID>>> prioritize(Game game, UUID actor, boolean attack,
+            Map<UUID, List<UUID>> options, List<Map<UUID, List<UUID>>> plans,
+            Map<UUID, List<UUID>> full) {
+        // Seed the bounded search from the entire board, including creatures
+        // beyond the enumeration cutoff. These are ordering heuristics only.
+        Set<Map<UUID, List<UUID>>> ordered = new LinkedHashSet<>();
+        if (attack) {
+            if (!counterattack) {
+                ordered.add(Collections.emptyMap());
+            }
+            List<UUID> threats = new ArrayList<>(options.keySet());
+            threats.sort(Comparator.comparingInt((UUID id) -> game.getPermanent(id).getPower().getValue()).reversed());
+            for (UUID defender : game.getCombat().getDefenders()) {
+                Player defending = game.getPlayer(defender);
+                if (defending == null) {
+                    continue;
+                }
+                List<Permanent> blockers = defending.getAvailableBlockers(game);
+                Map<UUID, List<UUID>> evasive = new LinkedHashMap<>();
+                Map<UUID, List<UUID>> favorable = new LinkedHashMap<>();
+                Map<UUID, List<UUID>> team = new LinkedHashMap<>();
+                for (UUID id : threats) {
+                    if (!options.get(id).contains(defender)) {
+                        continue;
+                    }
+                    Permanent attacker = game.getPermanent(id);
+                    int count = 0;
+                    int strongest = 0;
+                    for (Permanent blocker : blockers) {
+                        if (blocker.canBlock(id, game)) {
+                            count++;
+                            strongest = Math.max(strongest, blocker.getPower().getValue());
+                        }
+                    }
+                    List<UUID> target = Collections.singletonList(defender);
+                    team.put(id, target);
+                    if (count < Math.max(1, attacker.getMinBlockedBy())) {
+                        evasive.put(id, target);
+                        favorable.put(id, target);
+                    } else if (strongest < attacker.getToughness().getValue() - attacker.getDamage()) {
+                        favorable.put(id, target);
+                    }
+                }
+                if (counterattack) {
+                    ordered.add(team);
+                }
+                ordered.add(evasive);
+                ordered.add(favorable);
+                ordered.add(team);
+                if (!counterattack && !team.isEmpty()) {
+                    // Leave a blocker for threats that few of our creatures
+                    // can answer, even if that means holding our best attacker.
+                    Map<UUID, List<UUID>> guarded = new LinkedHashMap<>(team);
+                    for (Permanent threat : game.getBattlefield().getAllActivePermanents(defender)) {
+                        if (!threat.isCreature(game) || threat.getPower().getValue() <= 0) {
+                            continue;
+                        }
+                        UUID answer = null;
+                        for (UUID id : team.keySet()) {
+                            if (game.getPermanent(id).canBlock(threat.getId(), game)) {
+                                if (answer != null) {
+                                    answer = null;
+                                    break;
+                                }
+                                answer = id;
+                            }
+                        }
+                        if (answer != null) {
+                            guarded.remove(answer);
+                        }
+                    }
+                    ordered.add(guarded);
+                }
+                Map<UUID, List<UUID>> pressure = new LinkedHashMap<>();
+                for (UUID id : team.keySet()) {
+                    pressure.put(id, team.get(id));
+                    ordered.add(new LinkedHashMap<>(pressure));
+                    if (ordered.size() >= width / 2) {
+                        break;
+                    }
+                }
+            }
+            ordered.add(full);
+            ordered.add(Collections.emptyMap());
+        } else {
+            ordered.add(defense(game, options, false));
+            ordered.add(defense(game, options, true));
+            ordered.add(full);
+            ordered.add(Collections.emptyMap());
+        }
+        ordered.addAll(plans);
+        int limit = width;
+        if (counterattack) {
+            limit = attack ? 4 : 8;
+        } else if (preview) {
+            limit = attack ? 12 : 8;
+        }
+        List<Map<UUID, List<UUID>>> result = new ArrayList<>(ordered);
+        return result.subList(0, Math.min(limit, result.size()));
+    }
+
+    private static Map<UUID, List<UUID>> defense(Game game, Map<UUID, List<UUID>> options, boolean trade) {
+        Map<UUID, List<UUID>> plan = new LinkedHashMap<>();
+        Map<UUID, List<UUID>> candidates = new LinkedHashMap<>();
+        options.forEach((blocker, attackers) -> attackers.forEach(attacker ->
+                candidates.computeIfAbsent(attacker, id -> new ArrayList<>()).add(blocker)));
+        List<UUID> threats = new ArrayList<>(candidates.keySet());
+        threats.sort(Comparator.comparingInt((UUID id) -> game.getPermanent(id).getPower().getValue())
+                .reversed().thenComparingInt(id -> candidates.get(id).size()));
+        for (UUID id : threats) {
+            Permanent attacker = game.getPermanent(id);
+            int power = attacker.getPower().getValue();
+            int toughness = attacker.getToughness().getValue() - attacker.getDamage();
+            List<UUID> available = candidates.get(id);
+            available.removeIf(plan::containsKey);
+            available.sort(Comparator.comparingInt((UUID blocker) -> {
+                Permanent creature = game.getPermanent(blocker);
+                boolean survives = creature.getToughness().getValue() - creature.getDamage() > power;
+                boolean kills = creature.getPower().getValue() >= toughness;
+                return (survives ? 0 : 2) + (kills ? 0 : 1);
+            }).thenComparingInt(b -> options.get(b).size())
+                    .thenComparingInt(b -> game.getPermanent(b).getPower().getValue()));
+            int needed = Math.max(1, attacker.getMinBlockedBy());
+            if (available.size() < needed) {
+                continue;
+            }
+            if (trade) {
+                int total = 0;
+                int count = 0;
+                for (UUID blocker : available) {
+                    total += game.getPermanent(blocker).getPower().getValue();
+                    count++;
+                    if (count >= needed && total >= toughness) {
+                        break;
+                    }
+                }
+                if (total >= toughness && (attacker.getMaxBlockedBy() == 0 || count <= attacker.getMaxBlockedBy())) {
+                    needed = count;
+                } else {
+                    Permanent first = game.getPermanent(available.get(0));
+                    if (first.getToughness().getValue() - first.getDamage() <= power) {
+                        continue; // also examine declining an unfavorable trade
+                    }
+                }
+            }
+            for (int i = 0; i < needed; i++) {
+                plan.put(available.get(i), Collections.singletonList(id));
+            }
+        }
+        return plan;
     }
 }

@@ -10,6 +10,9 @@ import org.junit.Assert;
 import org.junit.Test;
 import org.mage.test.serverside.base.CardTestPlayerBaseWithAIHelps;
 
+import java.util.ArrayList;
+import java.util.List;
+
 public class MadPriorityTest extends CardTestPlayerBaseWithAIHelps {
     @Test
     public void respondToLethalUpkeepTrigger() {
@@ -132,5 +135,86 @@ public class MadPriorityTest extends CardTestPlayerBaseWithAIHelps {
         });
         setStopAt(1, PhaseStep.BEGIN_COMBAT);
         execute();
+    }
+
+    @Test
+    public void keepPumpWhenOpponentHasLethal() {
+        List<String> actions = new ArrayList<>();
+        addCustomCardWithAbility("stats", playerA, new PreventRepeatedActionsTest.CollectUsedAbilitiesStats(actions));
+        setLife(playerB, 2);
+        addCard(Zone.BATTLEFIELD, playerA, "Centaur Courser");
+        addCard(Zone.BATTLEFIELD, playerB, "Forest");
+        addCard(Zone.HAND, playerB, "Giant Growth");
+        attack(1, playerA, "Centaur Courser");
+        aiPlayStep(1, PhaseStep.PRECOMBAT_MAIN, PhaseStep.DECLARE_BLOCKERS, playerB);
+        setStopAt(1, PhaseStep.END_TURN);
+        execute();
+        assertWonTheGame(playerA);
+        Assert.assertTrue(actions.toString(), actions.isEmpty());
+    }
+
+    @Test
+    public void savePumpWhenAttackIsAlreadyLethal() {
+        setLife(playerB, 2);
+        addCard(Zone.BATTLEFIELD, playerA, "Centaur Courser");
+        addCard(Zone.BATTLEFIELD, playerA, "Forest");
+        addCard(Zone.HAND, playerA, "Giant Growth");
+        attack(1, playerA, "Centaur Courser");
+        aiPlayStep(1, PhaseStep.DECLARE_BLOCKERS, playerA);
+        setStopAt(1, PhaseStep.END_TURN);
+        execute();
+        assertWonTheGame(playerA);
+        assertHandCount(playerA, "Giant Growth", 1);
+    }
+
+    @Test
+    public void regenerateInResponseToDestruction() {
+        addCard(Zone.BATTLEFIELD, playerA, "Swamp", 3);
+        addCard(Zone.HAND, playerA, "Murder");
+        addCard(Zone.BATTLEFIELD, playerB, "Drudge Skeletons");
+        addCard(Zone.BATTLEFIELD, playerB, "Swamp");
+        castSpell(1, PhaseStep.PRECOMBAT_MAIN, playerA, "Murder", "Drudge Skeletons");
+        aiPlayStep(1, PhaseStep.PRECOMBAT_MAIN, playerB);
+        setStopAt(1, PhaseStep.BEGIN_COMBAT);
+        execute();
+        assertPermanentCount(playerB, "Drudge Skeletons", 1);
+        assertTapped("Drudge Skeletons", true);
+    }
+
+    @Test
+    public void offerPumpOnlyOnFriendlyCreatures() {
+        addCard(Zone.BATTLEFIELD, playerA, "Forest");
+        addCard(Zone.BATTLEFIELD, playerA, "Balduvian Bears");
+        addCard(Zone.BATTLEFIELD, playerB, "Centaur Courser");
+        addCard(Zone.HAND, playerA, "Giant Growth");
+        runCode("inspect pump options", 1, PhaseStep.PRECOMBAT_MAIN, playerA, (info, player, game) -> {
+            Game sim = game.createSimulationForAI();
+            SimulatedPlayer2 actor = new SimulatedPlayer2(sim.getPlayer(player.getId()), true);
+            sim.getState().getPlayers().put(actor.getId(), actor);
+            boolean found = false;
+            for (Ability play : actor.simulatePriority(sim)) {
+                if (play instanceof SpellAbility) {
+                    Assert.assertEquals("Balduvian Bears", sim.getPermanent(play.getFirstTarget()).getName());
+                    found = true;
+                }
+            }
+            Assert.assertTrue("Keep the useful option", found);
+        });
+        setStopAt(1, PhaseStep.BEGIN_COMBAT);
+        execute();
+    }
+
+    @Test
+    public void spendPumpWhenItMakesTheAttackLethal() {
+        setLife(playerB, 5);
+        addCard(Zone.BATTLEFIELD, playerA, "Centaur Courser");
+        addCard(Zone.BATTLEFIELD, playerA, "Forest");
+        addCard(Zone.HAND, playerA, "Giant Growth");
+        attack(1, playerA, "Centaur Courser");
+        aiPlayStep(1, PhaseStep.DECLARE_BLOCKERS, playerA);
+        setStopAt(1, PhaseStep.END_TURN);
+        execute();
+        assertWonTheGame(playerA);
+        assertGraveyardCount(playerA, "Giant Growth", 1);
     }
 }

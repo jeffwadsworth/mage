@@ -159,4 +159,89 @@ public class MadTurnSearchTest extends CardTestPlayerBaseWithAIHelps {
         execute();
         assertLife(playerB, 18);
     }
+
+    @Test
+    public void findLateFlierBeyondAttackSubsetLimit() {
+        addCard(Zone.BATTLEFIELD, playerA, "Balduvian Bears", 8);
+        addCard(Zone.BATTLEFIELD, playerA, "Wind Drake");
+        addCard(Zone.BATTLEFIELD, playerB, "Wall of Stone", 4);
+        addCard(Zone.BATTLEFIELD, playerB, "Ancient Brontodon", 2);
+        aiPlayStep(1, PhaseStep.DECLARE_ATTACKERS, playerA);
+        checkAttackers("send the flier past the ground stall", 1, playerA, "Wind Drake");
+        setStopAt(1, PhaseStep.POSTCOMBAT_MAIN);
+        execute();
+        assertLife(playerB, 18);
+    }
+
+    @Test
+    public void attackForLethalThroughMultipleBlocks() {
+        setLife(playerB, 6);
+        addCard(Zone.BATTLEFIELD, playerA, "Balduvian Bears", 8);
+        addCard(Zone.BATTLEFIELD, playerB, "Wall of Stone", 5);
+        aiPlayStep(1, PhaseStep.DECLARE_ATTACKERS, playerA);
+        aiPlayStep(1, PhaseStep.DECLARE_BLOCKERS, playerB);
+        setStopAt(1, PhaseStep.POSTCOMBAT_MAIN);
+        execute();
+        assertWonTheGame(playerA);
+    }
+
+    @Test
+    public void preserveUniqueFlyingDefenseOnWideBoard() {
+        setLife(playerA, 2);
+        addCard(Zone.BATTLEFIELD, playerA, "Wind Drake");
+        addCard(Zone.BATTLEFIELD, playerA, "Raging Goblin", 7);
+        addCard(Zone.BATTLEFIELD, playerB, "Wind Drake", 1, true);
+        aiPlayStep(1, PhaseStep.DECLARE_ATTACKERS, playerA);
+        setStopAt(1, PhaseStep.POSTCOMBAT_MAIN);
+        execute();
+        assertLife(playerB, 13);
+        assertTappedCount("Raging Goblin", true, 7);
+    }
+
+    @Test
+    public void avoidThrowingSmallCreaturesIntoLargeBlockers() {
+        addCard(Zone.BATTLEFIELD, playerA, "Raging Goblin", 6);
+        addCard(Zone.BATTLEFIELD, playerB, "Ancient Brontodon", 6);
+        aiPlayStep(1, PhaseStep.DECLARE_ATTACKERS, playerA);
+        checkAttackers("no profitable attacks", 1, playerA, "");
+        setStopAt(1, PhaseStep.POSTCOMBAT_MAIN);
+        execute();
+        assertTappedCount("Raging Goblin", false, 6);
+    }
+
+    @Test
+    public void coverEveryAttackerWithOnlyOneFlyingBlocker() {
+        setLife(playerB, 2);
+        addCard(Zone.BATTLEFIELD, playerA, "Balduvian Bears", 5);
+        addCard(Zone.BATTLEFIELD, playerA, "Wind Drake");
+        addCard(Zone.BATTLEFIELD, playerB, "Serra Angel");
+        addCard(Zone.BATTLEFIELD, playerB, "Wall of Stone", 5);
+        for (int i = 0; i < 5; i++) {
+            attack(1, playerA, "Balduvian Bears");
+        }
+        attack(1, playerA, "Wind Drake");
+        aiPlayStep(1, PhaseStep.DECLARE_BLOCKERS, playerB);
+        setStopAt(1, PhaseStep.POSTCOMBAT_MAIN);
+        execute();
+        assertLife(playerB, 2);
+        assertGraveyardCount(playerA, "Wind Drake", 1);
+    }
+
+    @Test
+    public void accountForMenaceWhileCoveringOtherThreats() {
+        setLife(playerB, 1);
+        addCard(Zone.BATTLEFIELD, playerA, "Boggart Brute");
+        addCard(Zone.BATTLEFIELD, playerA, "Raging Goblin", 3);
+        addCard(Zone.BATTLEFIELD, playerB, "Balduvian Bears", 5);
+        attack(1, playerA, "Boggart Brute");
+        for (int i = 0; i < 3; i++) {
+            attack(1, playerA, "Raging Goblin");
+        }
+        aiPlayStep(1, PhaseStep.DECLARE_BLOCKERS, playerB);
+        setStopAt(1, PhaseStep.POSTCOMBAT_MAIN);
+        execute();
+        assertLife(playerB, 1);
+        assertGraveyardCount(playerA, "Boggart Brute", 1);
+        assertGraveyardCount(playerA, "Raging Goblin", 3);
+    }
 }

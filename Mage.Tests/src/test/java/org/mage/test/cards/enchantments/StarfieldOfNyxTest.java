@@ -108,18 +108,21 @@ public class StarfieldOfNyxTest extends CardTestPlayerBase {
     public void testStarfieldOfNyxLayers() {
 
         addCard(Zone.BATTLEFIELD, playerA, "Starfield of Nyx"); // enchantments you control become creatures
-        addCard(Zone.BATTLEFIELD, playerA, "Humility"); // creatures lose all abilities and are 1/1
-        addCard(Zone.BATTLEFIELD, playerA, "Master of the Feast"); // enchantment creature 5/5
-        addCard(Zone.BATTLEFIELD, playerA, "Emrakul, the Aeons Torn"); //15/15 creature
-        addCard(Zone.BATTLEFIELD, playerA, "Crusade", 4); // enchantments to fulfill requirement of Starfield of Nyx
+        addCard(Zone.HAND, playerA, "Humility");
+        addCard(Zone.BATTLEFIELD, playerA, "Plains", 4);
+        addCard(Zone.BATTLEFIELD, playerA, "Master of the Feast");
+        addCard(Zone.BATTLEFIELD, playerA, "Emrakul, the Aeons Torn");
+        addCard(Zone.BATTLEFIELD, playerA, "Crusade", 4);
 
+        // Give Humility the later timestamp. It loses its own ability in layer 6,
+        // but still sets base P/T in 7b, including for non-enchantment creatures.
+        castSpell(1, PhaseStep.PRECOMBAT_MAIN, playerA, "Humility");
         setStopAt(1, PhaseStep.POSTCOMBAT_MAIN);
         execute();
 
-        assertPowerToughness(playerA, "Master of the Feast", 3, 3, Filter.ComparisonScope.All);
-        assertPowerToughness(playerA, "Humility", 4, 4, Filter.ComparisonScope.All);
-        // Humility loses its ability in layer 6.  Layer 7 never gets Humility's effect
-        assertPowerToughness(playerA, "Emrakul, the Aeons Torn", 15, 15, Filter.ComparisonScope.All); // PT not affected
+        assertPowerToughness(playerA, "Master of the Feast", 1, 1, Filter.ComparisonScope.All);
+        assertPowerToughness(playerA, "Humility", 1, 1, Filter.ComparisonScope.All);
+        assertPowerToughness(playerA, "Emrakul, the Aeons Torn", 1, 1, Filter.ComparisonScope.All);
         Permanent emrakul = getPermanent("Emrakul, the Aeons Torn", playerA.getId());
         Assert.assertNotNull(emrakul);
         Assert.assertFalse(emrakul.getAbilities().contains(FlyingAbility.getInstance())); // loses flying though

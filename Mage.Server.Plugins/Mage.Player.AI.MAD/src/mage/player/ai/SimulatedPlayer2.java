@@ -10,7 +10,6 @@ import mage.abilities.costs.mana.ManaCostsImpl;
 import mage.abilities.costs.mana.VariableManaCost;
 import mage.abilities.effects.Effect;
 import mage.game.Game;
-import mage.game.combat.Combat;
 import mage.game.events.GameEvent;
 import mage.game.match.MatchPlayer;
 import mage.game.permanent.Permanent;
@@ -227,91 +226,25 @@ public final class SimulatedPlayer2 extends ComputerPlayer {
         return options;
     }
 
-    public List<Combat> addAttackers(Game game) {
-        Map<Integer, Combat> engagements = new HashMap<>();
-        //useful only for two player games - will only attack first opponent
-        UUID defenderId = game.getOpponents(playerId, true).iterator().next();
-        List<Permanent> attackersList = super.getAvailableAttackers(defenderId, game);
-        //use binary digits to calculate powerset of attackers
-        int powerElements = (int) Math.pow(2, attackersList.size());
-        StringBuilder binary = new StringBuilder();
-        for (int i = powerElements - 1; i >= 0; i--) {
-            Game sim = game.createSimulationForAI();
-            binary.setLength(0);
-            binary.append(Integer.toBinaryString(i));
-            while (binary.length() < attackersList.size()) {
-                binary.insert(0, '0');
-            }
-            for (int j = 0; j < attackersList.size(); j++) {
-                if (binary.charAt(j) == '1') {
-                    int bookmark = sim.bookmarkState();
-                    setStoredBookmark(bookmark); // makes it possible to UNDO a declared attacker with costs from e.g. Propaganda
-                    if (!sim.getCombat().declareAttacker(attackersList.get(j).getId(), defenderId, playerId, sim)) {
-                        sim.undo(playerId);
-                    } else {
-                        sim.removeBookmark(bookmark);
-                        resetStoredBookmark(sim);
-                    }
-                }
-            }
-            if (engagements.put(sim.getCombat().getValue().hashCode(), sim.getCombat()) != null) {
-                logger.debug("simulating -- found redundant attack combination");
-            } else {
-                logger.debug("simulating -- attack:" + sim.getCombat().getGroups().size());
-            }
+    @Override
+    public void selectAttackers(Game game, UUID actor) {
+        if (game.getCustomData() instanceof MadTurnSearch) {
+            ((MadTurnSearch) game.getCustomData()).request(game, actor, true);
         }
-        List list = new ArrayList<>(engagements.values());
-        Collections.sort(list, new Comparator<Combat>() {
-            @Override
-            public int compare(Combat o1, Combat o2) {
-                return Integer.valueOf(o2.getGroups().size()).compareTo(o1.getGroups().size());
-            }
-        });
-        return list;
     }
 
-    public List<Combat> addBlockers(Game game) {
-        Map<Integer, Combat> engagements = new HashMap<>();
-        int numGroups = game.getCombat().getGroups().size();
-        if (numGroups == 0) {
-            return Collections.emptyList();
+    @Override
+    public void selectBlockers(Ability source, Game game, UUID actor) {
+        if (game.getCustomData() instanceof MadTurnSearch) {
+            ((MadTurnSearch) game.getCustomData()).request(game, actor, false);
         }
-
-        //add a node with no blockers
-        Game sim = game.createSimulationForAI();
-        engagements.put(sim.getCombat().getValue().hashCode(), sim.getCombat());
-        sim.fireEvent(GameEvent.getEvent(GameEvent.EventType.DECLARED_BLOCKERS, playerId, playerId));
-
-        List<Permanent> blockers = getAvailableBlockers(game);
-        addBlocker(game, blockers, engagements);
-
-        return new ArrayList<>(engagements.values());
-    }
-
-    protected void addBlocker(Game game, List<Permanent> blockers, Map<Integer, Combat> engagements) {
-        if (blockers.isEmpty()) {
-            return;
-        }
-        int numGroups = game.getCombat().getGroups().size();
-        //try to block each attacker with each potential blocker
-        Permanent blocker = blockers.get(0);
-        logger.debug("simulating -- block:" + blocker);
-        List<Permanent> remaining = remove(blockers, blocker);
-        for (int i = 0; i < numGroups; i++) {
-            if (game.getCombat().getGroups().get(i).canBlock(blocker, game)) {
-                Game sim = game.createSimulationForAI();
-                sim.getCombat().getGroups().get(i).addBlocker(blocker.getId(), playerId, sim);
-                if (engagements.put(sim.getCombat().getValue().hashCode(), sim.getCombat()) != null) {
-                    logger.debug("simulating -- found redundant block combination");
-                }
-                addBlocker(sim, remaining, engagements);  // and recurse minus the used blocker
-            }
-        }
-        addBlocker(game, remaining, engagements);
     }
 
     @Override
     public boolean triggerAbility(TriggeredAbility source, Game game) {
+        if (game.getCustomData() instanceof MadTurnSearch) {
+            return super.triggerAbility(source, game);
+        }
         Ability ability = source.copy();
         List<Ability> options = getPlayableOptions(ability, game);
         if (options.isEmpty()) {
@@ -347,7 +280,7 @@ public final class SimulatedPlayer2 extends ComputerPlayer {
         }
         sim.applyEffects();
         SimulationNode2 newNode = new SimulationNode2(parent, sim, depth, playerId);
-        logger.debug("simulating -- node #:" + SimulationNode2.getCount() + " triggered ability option");
+        logger.debug("simulating -- node #:" + newNode.getCount() + " triggered ability option");
         for (Target target : ability.getTargets()) {
             for (UUID targetId : target.getTargets()) {
                 newNode.getTargets().add(targetId); // save for info only (real targets in newNode.game.stack already)
@@ -358,6 +291,11 @@ public final class SimulatedPlayer2 extends ComputerPlayer {
 
     @Override
     public boolean priority(Game game) {
+        if (game.getCustomData() instanceof MadTurnSearch) {
+            ((MadTurnSearch) game.getCustomData()).priority(game);
+            pass(game);
+            return false;
+        }
         // simulated player do nothing - it must pass until stack resolve to see final game score after action apply
 
         // it's a workaround for Karn Liberated restart ability (see CommandersGameRestartTest)

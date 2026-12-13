@@ -3,10 +3,8 @@ package mage.player.ai;
 import mage.abilities.Ability;
 import mage.constants.RangeOfInfluence;
 import mage.game.Game;
-import mage.player.ai.score.GameStateEvaluator2;
 import org.apache.log4j.Logger;
 
-import java.util.Date;
 import java.util.LinkedList;
 
 /**
@@ -37,84 +35,34 @@ public class ComputerPlayer7 extends ComputerPlayer6 {
     @Override
     public boolean priority(Game game) {
         game.resumeTimer(getTurnControlledBy());
-        boolean result = priorityPlay(game);
-        game.pauseTimer(getTurnControlledBy());
-        return result;
-    }
-
-    private boolean priorityPlay(Game game) {
-        game.getState().setPriorityPlayerId(playerId);
-        game.firePriorityEvent(playerId);
-        switch (game.getTurnStepType()) {
-            case UPKEEP:
-            case DRAW:
-                pass(game);
-                return false;
-            case PRECOMBAT_MAIN:
-                // 09.03.2020:
-                // in old version it passes opponent's pre-combat step (game.isActivePlayer(playerId) -> pass(game))
-                // why?!
-                printBattlefieldScore(game, "Sim PRIORITY on MAIN 1");
-                if (actions.isEmpty()) {
-                    calculateActions(game);
-                } else {
-                    // TODO: is it possible non empty actions without calculation?!
-                    throw new IllegalStateException("wtf");
-                }
-                act(game);
-                return true;
-            case BEGIN_COMBAT:
-                pass(game);
-                return false;
-            case DECLARE_ATTACKERS:
-                printBattlefieldScore(game, "Sim PRIORITY on DECLARE ATTACKERS");
-                if (actions.isEmpty()) {
-                    calculateActions(game);
-                } else {
-                    // TODO: is it possible non empty actions without calculation?!
-                    throw new IllegalStateException("wtf");
-                }
-                act(game);
-                return true;
-            case DECLARE_BLOCKERS:
-                printBattlefieldScore(game, "Sim PRIORITY on DECLARE BLOCKERS");
-                if (actions.isEmpty()) {
-                    calculateActions(game);
-                } else {
-                    // TODO: is it possible non empty actions without calculation?!
-                    throw new IllegalStateException("wtf");
-                }
-                act(game);
-                return true;
-            case FIRST_COMBAT_DAMAGE:
-            case COMBAT_DAMAGE:
-            case END_COMBAT:
-                pass(game);
-                return false;
-            case POSTCOMBAT_MAIN:
-                printBattlefieldScore(game, "Sim PRIORITY on MAIN 2");
-                if (actions.isEmpty()) {
-                    calculateActions(game);
-                } else {
-                    // TODO: is it possible non empty actions without calculation?!
-                    throw new IllegalStateException("wtf");
-                }
-                act(game);
-                return true;
-            case END_TURN:
-            case CLEANUP:
+        try {
+            game.getState().setPriorityPlayerId(playerId);
+            game.firePriorityEvent(playerId);
+            if (cacheTurn != game.getTurnNum()) {
                 actionCache.clear();
-                pass(game);
-                return false;
+                cacheTurn = game.getTurnNum();
+            }
+            switch (game.getTurnStepType()) {
+                case UPKEEP:
+                case DRAW:
+                    pass(game);
+                    return false;
+                default:
+                    break;
+            }
+            if (actions.isEmpty()) {
+                calculateActions(game);
+            }
+            act(game);
+            return true;
+        } finally {
+            game.pauseTimer(getTurnControlledBy());
         }
-        return false;
     }
 
     protected void calculateActions(Game game) {
         if (!getNextAction(game)) {
-            currentScore = GameStateEvaluator2.evaluate(playerId, game).getTotalScore();
             Game sim = createSimulation(game);
-            SimulationNode2.resetCount();
             root = new SimulationNode2(null, sim, maxDepth, playerId);
             addActionsTimed(); // TODO: root can be null again after addActionsTimed O_o need to research (it's a CPU AI problem?)
             if (root != null && root.children != null && !root.children.isEmpty()) {
@@ -143,7 +91,7 @@ public class ComputerPlayer7 extends ComputerPlayer6 {
                 }
             } else {
                 // nothing to choose or freeze/infinite game
-                logger.info("AI player can't find next action: " + getName());
+                logger.debug("No action selected for " + getName());
             }
         } else {
             logger.debug("Next Action exists!");

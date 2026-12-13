@@ -244,4 +244,18 @@ public class MadTurnSearchTest extends CardTestPlayerBaseWithAIHelps {
         assertGraveyardCount(playerA, "Boggart Brute", 1);
         assertGraveyardCount(playerA, "Raging Goblin", 3);
     }
+
+    @Test
+    public void pushNonlethalGroundDamagePastMultipleWalls() {
+        addCard(Zone.BATTLEFIELD, playerA, "Balduvian Bears", 8);
+        addCard(Zone.BATTLEFIELD, playerB, "Wall of Stone", 4);
+        aiPlayStep(1, PhaseStep.DECLARE_ATTACKERS, playerA);
+        aiPlayStep(1, PhaseStep.DECLARE_BLOCKERS, playerB);
+        setStopAt(1, PhaseStep.POSTCOMBAT_MAIN);
+        execute();
+        assertTappedCount("Balduvian Bears", true, 8);
+        assertLife(playerB, 12);
+        assertPermanentCount(playerA, "Balduvian Bears", 8);
+        assertPermanentCount(playerB, "Wall of Stone", 4);
+    }
 }

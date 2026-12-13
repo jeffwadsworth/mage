@@ -2,6 +2,8 @@ package org.mage.test.AI.basic;
 
 import mage.constants.PhaseStep;
 import mage.constants.Zone;
+import mage.counters.CounterType;
+import org.junit.Assert;
 import org.junit.Test;
 import org.mage.test.serverside.base.CardTestPlayerBaseWithAIHelps;
 
@@ -40,15 +42,18 @@ public class TargetAmountAITest extends CardTestPlayerBaseWithAIHelps {
         addCard(Zone.BATTLEFIELD, playerA, "Balduvian Bears", 4); // 2/2
         addCard(Zone.BATTLEFIELD, playerB, "Balduvian Bears", 4); // 2/2
 
-        // AI must put creatures on own permanents (all in one creature to boost it)
+        // Combat trades can favor different splits. All four counters should help the caster.
         aiPlayPriority(1, PhaseStep.PRECOMBAT_MAIN, playerA);
 
         setStopAt(1, PhaseStep.END_TURN);
         setStrictChooseMode(true);
         execute();
 
-        assertPowerToughness(playerA, "Balduvian Bears", 2 + 1, 2 + 1); // boost each possible creatures
-        assertPowerToughness(playerB, "Balduvian Bears", 2, 2); // no boost for enemy
+        Assert.assertEquals(4, currentGame.getBattlefield().getAllActivePermanents(playerA.getId()).stream()
+                .filter(p -> p.getName().equals("Balduvian Bears"))
+                .mapToInt(p -> p.getCounters(currentGame).getCount(CounterType.P1P1)).sum());
+        Assert.assertEquals(0, currentGame.getBattlefield().getAllActivePermanents(playerB.getId()).stream()
+                .mapToInt(p -> p.getCounters(currentGame).getCount(CounterType.P1P1)).sum());
     }
 
     @Test

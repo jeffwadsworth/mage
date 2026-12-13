@@ -1,0 +1,116 @@
+"""Run from the fork with Python 3.9+ and JDK 21 on PATH.
+
+First run mvn -pl Mage.Tests -am test -Dtest=MadPriorityTest
+-Dsurefire.failIfNoSpecifiedTests=false -DfailIfNoTests=false from the repository
+root. Both pinned commits must exist locally (fetch the fork's master and
+feature/monte-carlo-ai branches). No network or checkout changes are made here.
+
+python Mage.Tests/benchmarks/mad/mirrors.py
+Supply a custom sequence such as O0 O1 M0 M1 to run a subset.
+O = original MAD, M = Monte Carlo. Even numbers put current MAD first.
+Tens select red, blue, green or white. M8 and O9 are unscored warm-ups.
+Output goes to Mage.Tests/target/mirrors. Read the log for per-decision
+milliseconds and live actions. Skill 3 uses each bot's native search budget.
+"""
+import os
+import re
+import statistics
+import subprocess
+import sys
+import tempfile
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+TESTS = HERE.parents[1]
+ROOT = TESTS.parent
+OUTPUT = TESTS / "target" / "mirrors"
+ORIGINAL = "964d8487a099331d6fa091d4cde3460878879935"
+MONTE = "54ccbd68b32f9d018195b1053a60bbce4b031583"
+SERIES = "M8 O9 O0 O1 M1 M0 M2 M3 O3 O2 O4 O5 M5 M4 O30 O31 M31 M30 M20 M21 O21 O20 O10 O11 M11 M10"
+
+
+def git(*args):
+    return subprocess.check_output(["git", *args], cwd=ROOT).decode("utf8")
+
+
+def sources(folder):
+    # Give the original plugin private names so both MAD versions can use
+    # their own search helpers on the same engine in one process.
+    for ref, plugin in [(ORIGINAL, "AI.MAD"), (MONTE, "AIMCTS")]:
+        base = f"Mage.Server.Plugins/Mage.Player.{plugin}/src/mage/player/ai"
+        files = git("ls-tree", "-r", "--name-only", ref, base).splitlines()
+        classes = re.compile(r"\b(" + "|".join(Path(f).stem for f in files) + r")\b")
+        for path in files:
+            if not path.endswith(".java"):
+                continue
+            source = git("show", f"{ref}:{path}")
+            name = Path(path).name
+            if ref == ORIGINAL:
+                source = classes.sub(r"Old\1", source)
+                source = source.replace("mage.player.ai.mad.optimizers", "mage.player.ai.oldmad.optimizers")
+                source = source.replace("mage.player.ai.util", "mage.player.ai.oldutil")
+                name = "Old" + name
+            (folder / name).write_bytes(source.encode("utf8"))
+
+
+def summarize(log):
+    libraries = {}
+    times = {}
+    for line in log.read_text(encoding="utf8").splitlines():
+        if not line.startswith("@"):
+            continue
+        _, event, data = line.split(" ", 2)
+        if event == "GAME":
+            code = data
+            seat = 0
+            turns = {}
+        elif event == "DECK":
+            cards = data.split(" ", 1)[1]
+            key = (int(code[1:]) // 2, seat)
+            if libraries.setdefault(key, cards) != cards or len(cards.split(",")) != 60:
+                raise ValueError(f"Library mismatch in {code}")
+            seat += 1
+        elif event == "TURN":
+            turn, active, _ = data.split()
+            turns[turn] = [active, 0]
+        elif event == "D":
+            turn, bot, _, elapsed, _ = data.split(" ", 4)
+            if bot == turns[turn][0]:
+                turns[turn][1] += int(elapsed)
+        elif event == "END":
+            if not data.endswith("errors=0") or seat != 2:
+                raise RuntimeError(data)
+            if code in ("M8", "O9"):
+                continue
+            print(data)
+            for bot, elapsed in turns.values():
+                times.setdefault((code[0], bot), []).append(elapsed)
+    for key, samples in sorted(times.items()):
+        print(*key, len(samples), "own turns, thinking ms, mean/median/max",
+              round(statistics.mean(samples), 1), statistics.median(samples), max(samples))
+
+
+def main():
+    codes = sys.argv[1:] or SERIES.split()
+    if not all(re.fullmatch("[OM][0-3]?[0-9]", code) for code in codes):
+        raise ValueError("Use codes like O0 O1 M0 M1")
+    report = TESTS / "target/surefire-reports/TEST-org.mage.test.AI.basic.MadPriorityTest.xml"
+    cp = ET.parse(report).find(".//property[@name='java.class.path']").get("value")
+    OUTPUT.mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=OUTPUT) as temp:
+        folder = Path(temp)
+        sources(folder)
+        subprocess.run(["javac", "--release", "8", "-proc:none", "-encoding", "UTF-8",
+                        "-cp", cp, "-d", temp, str(HERE / "Arena.java"),
+                        *map(str, folder.glob("*.java"))], check=True)
+        log = OUTPUT / "matches.log"
+        with log.open("wb") as stream:
+            subprocess.run(["java", "-Xmx4g", "-Dfile.encoding=UTF-8", "-Dxmage.tests.fastScanDb=true",
+                            "-cp", temp + os.pathsep + cp, "Arena", *codes],
+                           cwd=TESTS, stdout=stream, check=True)
+        summarize(log)
+
+
+if __name__ == "__main__":
+    main()

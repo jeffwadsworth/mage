@@ -539,7 +539,10 @@ final class MadTurnSearch {
                     .thenComparingInt(plan -> plan.keySet().stream()
                             .mapToInt(id -> game.getPermanent(id).getPower().getValue()).sum()));
         }
-        if (crowded(game)) {
+        // A lone attacker needs no coverage planning. Preserve the smallest
+        // surviving blocker as the tie-breaker when every plan fits.
+        if ((attack || plans.size() >= width || game.getCombat().getAttackers().size() > 1)
+                && crowded(game)) {
             return prioritize(game, actor, attack, options, plans, full);
         }
         return plans;

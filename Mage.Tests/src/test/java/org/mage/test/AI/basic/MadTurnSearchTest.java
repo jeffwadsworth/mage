@@ -109,4 +109,54 @@ public class MadTurnSearchTest extends CardTestPlayerBaseWithAIHelps {
         assertGraveyardCount(playerA, "Balduvian Bears", 1);
         assertGraveyardCount(playerA, "Wind Drake", 1);
     }
+
+    @Test
+    public void keepBlockerAgainstTappedLethalAttacker() {
+        setLife(playerA, 2);
+        addCard(Zone.BATTLEFIELD, playerA, "Balduvian Bears");
+        addCard(Zone.BATTLEFIELD, playerB, "Balduvian Bears", 1, true);
+        aiPlayStep(1, PhaseStep.DECLARE_ATTACKERS, playerA);
+        checkAttackers("opposing Bear untaps and would be lethal", 1, playerA, "");
+        setStopAt(1, PhaseStep.POSTCOMBAT_MAIN);
+        execute();
+        assertLife(playerB, 20);
+        assertTappedCount("Balduvian Bears", true, 1);
+    }
+
+    @Test
+    public void vigilanceAllowsAttackAndDefense() {
+        setLife(playerA, 2);
+        addCard(Zone.BATTLEFIELD, playerA, "Serra Angel");
+        addCard(Zone.BATTLEFIELD, playerB, "Balduvian Bears", 1, true);
+        aiPlayStep(1, PhaseStep.DECLARE_ATTACKERS, playerA);
+        setStopAt(1, PhaseStep.POSTCOMBAT_MAIN);
+        execute();
+        assertLife(playerB, 16);
+        assertTapped("Serra Angel", false);
+    }
+
+    @Test
+    public void takeImmediateWinDespiteCounterattack() {
+        setLife(playerA, 2);
+        setLife(playerB, 2);
+        addCard(Zone.BATTLEFIELD, playerA, "Balduvian Bears");
+        addCard(Zone.BATTLEFIELD, playerB, "Ancient Brontodon", 1, true);
+        aiPlayStep(1, PhaseStep.DECLARE_ATTACKERS, playerA);
+        setStopAt(1, PhaseStep.POSTCOMBAT_MAIN);
+        execute();
+        assertWonTheGame(playerA);
+    }
+
+    @Test
+    public void keepFlyingBlockerAndAttackWithGroundCreature() {
+        setLife(playerA, 2);
+        addCard(Zone.BATTLEFIELD, playerA, "Wind Drake");
+        addCard(Zone.BATTLEFIELD, playerA, "Balduvian Bears");
+        addCard(Zone.BATTLEFIELD, playerB, "Wind Drake", 1, true);
+        aiPlayStep(1, PhaseStep.DECLARE_ATTACKERS, playerA);
+        checkAttackers("only the Drake can prevent lethal", 1, playerA, "Balduvian Bears");
+        setStopAt(1, PhaseStep.POSTCOMBAT_MAIN);
+        execute();
+        assertLife(playerB, 18);
+    }
 }

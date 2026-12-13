@@ -1,6 +1,7 @@
 package mage.cards.o;
 
 import java.util.UUID;
+import mage.MageObjectReference;
 import mage.abilities.Ability;
 import mage.abilities.common.SimpleStaticAbility;
 import mage.abilities.effects.ContinuousEffectImpl;
@@ -70,25 +71,24 @@ public final class Opalescence extends CardImpl {
 
         @Override
         public boolean apply(Layer layer, SubLayer sublayer, Ability source, Game game) {
-            for (Permanent permanent : game.getBattlefield().getActivePermanents(filter, 
-                    source.getControllerId(), source, game)) {
-                switch (layer) {
-                    case TypeChangingEffects_4:
-                        if (sublayer == SubLayer.NA) {
-                            if (!permanent.isCreature(game)) {
-                                permanent.addCardType(game, CardType.CREATURE);
-                            }
-                        }
-                        break;
-
-                    case PTChangingEffects_7:
-                        if (sublayer == SubLayer.SetPT_7b) {
-                            int manaCost = permanent.getManaValue();
-                            permanent.getPower().setModifiedBaseValue(manaCost);
-                            permanent.getToughness().setModifiedBaseValue(manaCost);
-                        }
+            if (layer == Layer.TypeChangingEffects_4) {
+                affectedObjectList.clear();
+                for (Permanent permanent : game.getBattlefield().getActivePermanents(
+                        filter, source.getControllerId(), source, game)) {
+                    affectedObjectList.add(new MageObjectReference(permanent, game));
+                    if (!permanent.isCreature(game)) {
+                        permanent.addCardType(game, CardType.CREATURE);
+                    }
                 }
-
+            } else if (layer == Layer.PTChangingEffects_7 && sublayer == SubLayer.SetPT_7b) {
+                for (MageObjectReference ref : affectedObjectList) {
+                    Permanent permanent = ref.getPermanent(game);
+                    if (permanent != null) {
+                        int size = permanent.getManaValue();
+                        permanent.getPower().setModifiedBaseValue(size);
+                        permanent.getToughness().setModifiedBaseValue(size);
+                    }
+                }
             }
             return true;
         }

@@ -9,11 +9,13 @@ import mage.abilities.costs.mana.ManaCostsImpl;
 import mage.abilities.costs.mana.VariableManaCost;
 import mage.abilities.effects.Effect;
 import mage.constants.Zone;
+import mage.constants.Outcome;
 import mage.game.Game;
 import mage.game.match.MatchPlayer;
 import mage.game.permanent.Permanent;
 import mage.players.Player;
 import mage.players.PlayerImpl;
+import mage.target.Target;
 import mage.target.TargetAmount;
 import org.apache.log4j.Logger;
 
@@ -183,9 +185,10 @@ public final class SimulatedPlayer2 extends ComputerPlayer {
             // creature to trigger an ability.
             Set<UUID> opponents = game.getOpponents(playerId, true);
             boolean beneficial = good;
+            boolean damage = ability.getEffects().stream().anyMatch(e -> e.getOutcome() == Outcome.Damage);
             options.sort(Comparator.comparingInt((Ability option) -> {
                 int score = 0;
-                for (mage.target.Target target : option.getTargets()) {
+                for (Target target : option.getTargets()) {
                     for (UUID id : target.getTargets()) {
                         Permanent permanent = game.getPermanent(id);
                         UUID owner = permanent == null ? id : permanent.getControllerId();
@@ -195,11 +198,36 @@ public final class SimulatedPlayer2 extends ComputerPlayer {
                     }
                 }
                 return score;
-            }).thenComparingInt(option -> beneficial && option.getTargets().size() == 1
+            }).thenComparingInt(option -> damage ? damageOrder(game, option, opponents) : 0)
+                    .thenComparingInt(option -> beneficial && option.getTargets().size() == 1
                     && option.getTargets().get(0) instanceof TargetAmount
                     ? option.getTargets().get(0).getTargets().size() : 0));
         }
         return options;
+    }
+
+    // Wide damage splits can exceed the clock before the first iteration
+    // completes. Try lethal, then efficient removals and spare face damage.
+    // The actual game simulation still decides prevention and triggers.
+    private static int damageOrder(Game game, Ability option, Set<UUID> opponents) {
+        int score = 0;
+        for (Target target : option.getTargets()) {
+            if (!(target instanceof TargetAmount)) {
+                continue;
+            }
+            for (UUID id : target.getTargets()) {
+                int amount = target.getTargetAmount(id);
+                Permanent creature = game.getPermanent(id);
+                if (opponents.contains(id)) {
+                    score += amount >= game.getPlayer(id).getLife() ? 10000 : amount;
+                } else if (creature != null && creature.isCreature(game)
+                        && opponents.contains(creature.getControllerId())
+                        && amount >= creature.getToughness().getValue() - creature.getDamage()) {
+                    score += 100;
+                }
+            }
+        }
+        return score;
     }
 
     @Override

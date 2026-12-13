@@ -6,6 +6,7 @@ import mage.abilities.PlayLandAbility;
 import mage.abilities.SpellAbility;
 import mage.abilities.common.PassAbility;
 import mage.constants.RangeOfInfluence;
+import mage.constants.PhaseStep;
 import mage.game.Game;
 import mage.game.events.GameEvent;
 import mage.player.ai.mad.optimizers.TreeOptimizer;
@@ -29,7 +30,35 @@ public class ComputerPlayer6 extends ComputerPlayer {
 
     private final int maxDepth;
     private int maxThinkTimeSecs;
-    private int cacheTurn = -1;
+    // Search history is private to the live player. Copies for simulations
+    // and rollback must not spend the live clock or publish old decisions.
+    private transient TurnBudget budget;
+
+    static final class TurnBudget {
+        final UUID gameId;
+        final int turn;
+        long remaining;
+        final Map<String, String> hints = new LinkedHashMap<>();
+
+        TurnBudget(UUID gameId, int turn, int seconds) {
+            this.gameId = gameId;
+            this.turn = turn;
+            remaining = TimeUnit.SECONDS.toNanos(Math.max(1, seconds));
+        }
+
+        long allocate(PhaseStep step, boolean combat, boolean stack) {
+            boolean early = step == PhaseStep.UPKEEP || step == PhaseStep.DRAW;
+            // Preserve a share of the remaining clock for later decisions.
+            long slice = combat ? 1200 : stack ? 650 : early ? 160 : 600;
+            long share = remaining / (combat ? 2 : stack ? 3 : early ? 10 : 4);
+            return Math.min(remaining, Math.min(TimeUnit.MILLISECONDS.toNanos(slice),
+                    Math.max(TimeUnit.MILLISECONDS.toNanos(50), share)));
+        }
+
+        void spend(long nanos) {
+            remaining = Math.max(0L, remaining - nanos);
+        }
+    }
     private final Set<String> actionCache = new HashSet<>();
 
     public ComputerPlayer6(String name, RangeOfInfluence range, int skill) {
@@ -42,7 +71,6 @@ public class ComputerPlayer6 extends ComputerPlayer {
         super(player);
         maxDepth = player.maxDepth;
         maxThinkTimeSecs = player.maxThinkTimeSecs;
-        cacheTurn = player.cacheTurn;
         actionCache.addAll(player.actionCache);
     }
 
@@ -56,14 +84,25 @@ public class ComputerPlayer6 extends ComputerPlayer {
     }
 
     private MadTurnSearch.Result search(Game game, UUID actor, Boolean attack) {
-        int seconds = COMPUTER_DISABLE_TIMEOUT_IN_GAME_SIMULATIONS ? 3600 : maxThinkTimeSecs;
-        MadTurnSearch search = new MadTurnSearch(actor, 768, Math.min(seconds, 3), attack != null);
+        if (budget == null || budget.turn != game.getTurnNum() || !budget.gameId.equals(game.getId())) {
+            budget = new TurnBudget(game.getId(), game.getTurnNum(), Math.min(4, maxThinkTimeSecs));
+            actionCache.clear();
+        }
+        long start = System.nanoTime();
+        long slice = budget.allocate(game.getTurnStepType(), attack != null, !game.getStack().isEmpty());
+        if (slice == 0) {
+            return null;
+        }
+        MadTurnSearch search = new MadTurnSearch(actor, 768, start + slice, attack != null, budget.hints);
         // Never let a timed-out worker retain or modify the live match.
         Game initial = game.createSimulationForAI();
         initial.setGameOptions(game.getOptions().copy());
         Future<?> task = workers.submit(() -> search.search(initial, attack, maxDepth));
         try {
-            task.get(seconds, TimeUnit.SECONDS);
+            // Allow a running engine operation to finish, subject to the shared clock.
+            long limit = Math.min(budget.remaining, slice + TimeUnit.MILLISECONDS.toNanos(150));
+            task.get(Math.max(1L, limit - (System.nanoTime() - start)), TimeUnit.NANOSECONDS);
+            search.saveHints(budget.hints);
         } catch (TimeoutException e) {
             task.cancel(true);
         } catch (InterruptedException e) {
@@ -74,6 +113,8 @@ public class ComputerPlayer6 extends ComputerPlayer {
                 throw new IllegalStateException("MAD simulation failed", e.getCause());
             }
             logger.error("MAD simulation failed", e.getCause());
+        } finally {
+            budget.spend(System.nanoTime() - start);
         }
         return search.best();
     }
@@ -84,10 +125,6 @@ public class ComputerPlayer6 extends ComputerPlayer {
         try {
             game.getState().setPriorityPlayerId(playerId);
             game.firePriorityEvent(playerId);
-            if (cacheTurn != game.getTurnNum()) {
-                cacheTurn = game.getTurnNum();
-                actionCache.clear();
-            }
             MadTurnSearch.Result result = search(game, playerId, null);
             if (result != null && !(result.play instanceof PassAbility)) {
                 Ability play = result.play;

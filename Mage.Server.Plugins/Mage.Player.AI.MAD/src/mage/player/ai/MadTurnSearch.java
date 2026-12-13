@@ -17,7 +17,6 @@ import mage.players.Player;
 import mage.target.Target;
 
 import java.util.*;
-import java.util.concurrent.TimeUnit;
 
 /**
  * One search per live decision. Mandatory events, priority order, stack
@@ -39,13 +38,29 @@ final class MadTurnSearch {
     private volatile Result published;
     // State summaries omit some card-specific history. Cache ordering hints
     // only, never reuse scores or abilities from another game instance.
-    private final Map<String, String> preferred = new HashMap<>();
+    private final Map<String, String> preferred;
+    private boolean checkDefense;
+    private boolean counterattack;
+    private boolean combatFinished;
 
-    MadTurnSearch(UUID perspective, int nodes, int seconds, boolean combat) {
+    void saveHints(Map<String, String> hints) {
+        // Keep recent principal moves only. Never copy a simulated ability,
+        // a minimax value, or a reference to the game into the next search.
+        hints.clear();
+        int skip = preferred.size() - 128;
+        for (Map.Entry<String, String> entry : preferred.entrySet()) {
+            if (skip-- <= 0) {
+                hints.put(entry.getKey(), entry.getValue());
+            }
+        }
+    }
+
+    MadTurnSearch(UUID perspective, int nodes, long deadline, boolean combat, Map<String, String> hints) {
         this.perspective = perspective;
         remaining = nodes;
         width = combat ? 128 : 16;
-        deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(Math.max(1, seconds));
+        this.deadline = deadline;
+        preferred = new LinkedHashMap<>(hints);
     }
 
     static final class Result {
@@ -92,9 +107,14 @@ final class MadTurnSearch {
 
     void search(Game initial, Boolean attack, int maxDepth) {
         Game game = prepare(initial);
+        checkDefense = Boolean.TRUE.equals(attack) && game.getPlayers().size() == 2
+                && perspective.equals(game.getActivePlayerId());
         List<Ability> plays = attack == null ? options(game, perspective) : null;
         if (plays != null && plays.size() == 1 && plays.get(0) instanceof PassAbility) {
             return;
+        }
+        if (attack != null && plans(game, perspective, attack).size() == 1) {
+            return; // No creature can make a declaration.
         }
         Decision root = new Decision(perspective, Boolean.TRUE.equals(attack), plays);
         // Depth counts voluntary actions, never passes or phase changes.
@@ -125,13 +145,21 @@ final class MadTurnSearch {
     }
 
     void priority(Game game, UUID actor) {
+        if (counterattack && (game.getTurnStepType() == PhaseStep.POSTCOMBAT_MAIN
+                || game.getTurnStepType() == PhaseStep.END_TURN)) {
+            combatFinished = true;
+            game.pause();
+            return;
+        }
         if (++priorities > 256 || exhausted()) {
             interrupted = true;
             game.pause();
             return;
         }
         if (depthLeft <= 0) {
-            deeper = true;
+            if (!counterattack) {
+                deeper = true;
+            }
         } else {
             List<Ability> plays = options(game, actor);
             if (plays.size() > 1) {
@@ -145,6 +173,7 @@ final class MadTurnSearch {
 
     private Integer finish(Game game, int depth, int alpha, int beta) {
         pending = null;
+        combatFinished = false;
         priorities = 0;
         depthLeft = depth;
         // Keep the passed flags. Only taking an action or resolving the stack
@@ -158,7 +187,63 @@ final class MadTurnSearch {
             Result result = choose(game, pending, depth, alpha, beta, false);
             return result == null ? null : result.value;
         }
-        return game.isPaused() ? null : evaluate(game, perspective);
+        return scoreLeaf(game);
+    }
+
+    private Integer scoreLeaf(Game game) {
+        if (game.isPaused() && !combatFinished) {
+            return null;
+        }
+        int score = evaluate(game, perspective);
+        if (counterattack || !checkDefense || game.checkIfGameIsOver() || exhausted()) {
+            return score;
+        }
+        UUID opponent = game.getOpponents(perspective, true).stream().findFirst().orElse(null);
+        if (opponent == null || game.getState().isExtraTurn()
+                || game.getBattlefield().getAllActivePermanents(opponent).stream().noneMatch(p -> p.isCreature(game))) {
+            return score;
+        }
+
+        // Keep the current-turn evaluation unless the opponent can force
+        // a terminal result. Do not reward simulated draws or hidden cards.
+        Game reply = copy(game);
+        if (reply.getState().getTurnMods().useNextExtraTurn() != null) {
+            return score;
+        }
+        for (Player player : reply.getPlayers().values()) {
+            player.endOfTurn(reply);
+        }
+        reply.getState().resetWatchers();
+        reply.getState().cleanupPermanentCostsTags(reply);
+        reply.getState().setTurnNum(reply.getTurnNum() + 1);
+        reply.getState().setPlayerByOrderId(opponent);
+        reply.getState().setActivePlayerId(opponent);
+        pending = null;
+        priorities = 0;
+        depthLeft = 0;
+        counterattack = true;
+        try {
+            // Search public combat declarations, passing optional priority.
+            // The engine handles untap, attack restrictions, damage and triggers.
+            if (reply.getTurn().play(reply, reply.getPlayer(opponent))) {
+                return score;
+            }
+            Integer value;
+            if (pending != null) {
+                Result result = choose(reply, pending, 0, Integer.MIN_VALUE, Integer.MAX_VALUE, false);
+                value = result == null ? null : result.value;
+            } else {
+                value = scoreLeaf(reply);
+            }
+            if (value != null && (value == GameStateEvaluator2.LOSE_GAME_SCORE
+                    || value == GameStateEvaluator2.WIN_GAME_SCORE)) {
+                return value;
+            }
+            return score;
+        } finally {
+            counterattack = false;
+            combatFinished = false;
+        }
     }
 
     private String position(Game game, Decision decision) {
@@ -272,6 +357,7 @@ final class MadTurnSearch {
             }
         }
         if (best != null && !interrupted) {
+            preferred.remove(position);
             preferred.put(position, best.key());
         }
         path.remove(position);

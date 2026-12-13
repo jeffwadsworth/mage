@@ -17,6 +17,7 @@ import mage.game.stack.StackAbility;
 import mage.players.Player;
 import mage.players.PlayerImpl;
 import mage.target.Target;
+import mage.target.TargetAmount;
 import org.apache.log4j.Logger;
 
 import java.util.*;
@@ -205,6 +206,32 @@ public final class SimulatedPlayer2 extends ComputerPlayer {
                     }
                 }
             }
+        }
+        if (good && !bad && !options.isEmpty()
+                && options.get(0).getTargets().size() == 1
+                && options.get(0).getTargets().get(0) instanceof TargetAmount) {
+            // A split benefit can produce hundreds of distributions. Prefer
+            // spending it entirely on our side, but keep mandatory splits if
+            // every legal allocation needs an opposing target.
+            Set<UUID> opponents = game.getOpponents(playerId, true);
+            List<Ability> friendly = new ArrayList<>();
+            for (Ability option : options) {
+                boolean helpsOpponent = false;
+                for (UUID id : option.getTargets().get(0).getTargets()) {
+                    Permanent permanent = game.getPermanent(id);
+                    if (opponents.contains(permanent == null ? id : permanent.getControllerId())) {
+                        helpsOpponent = true;
+                        break;
+                    }
+                }
+                if (!helpsOpponent) {
+                    friendly.add(option);
+                }
+            }
+            // simulatePriority reverses the options. On equal scores prefer
+            // spreading benefits to limit the cost of losing one permanent.
+            friendly.sort(Comparator.comparingInt(option -> option.getTargets().get(0).getTargets().size()));
+            return friendly.isEmpty() ? options : friendly;
         }
         if (good) {
             // remove opponent creatures and opponent for only good effects with one target

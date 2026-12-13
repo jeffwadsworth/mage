@@ -1,6 +1,12 @@
 package mage.player.ai;
 
 import mage.abilities.Ability;
+import mage.abilities.ActivatedAbility;
+import mage.abilities.SpellAbility;
+import mage.abilities.StaticAbility;
+import mage.abilities.common.PassAbility;
+import mage.constants.PhaseStep;
+import mage.constants.Zone;
 import mage.abilities.effects.RestrictionEffect;
 import mage.game.Game;
 import mage.game.combat.CombatGroup;
@@ -8,46 +14,268 @@ import mage.game.permanent.Permanent;
 import mage.player.ai.score.ArtificialScoringSystem;
 import mage.player.ai.score.GameStateEvaluator2;
 import mage.players.Player;
+import mage.target.Target;
 
 import java.util.*;
 import java.util.concurrent.TimeUnit;
 
 /**
- * Search only declarations after the priority tree reaches a leaf. Players pass
- * optional priority, but the engine still resolves the stack and plays cleanup.
- * Every branch owns its game. Only the winning declaration is replayed live.
+ * One search per live decision. Mandatory events, priority order, stack
+ * resolution and cleanup belong to the engine. Pause only where a player
+ * has a choice, then resume a private copy for each alternative.
  */
 final class MadTurnSearch {
     private final UUID perspective;
-    private final int width;
-    private int remaining;
     private final long deadline;
+    private int remaining;
+    private final int width;
+    private int depthLeft;
     private int priorities;
-    private UUID pending;
-    private boolean attacking;
+    private Decision pending;
+    private boolean deeper;
+    private boolean interrupted;
+    private boolean completedDepth;
+    private final Set<String> path = new HashSet<>();
+    private volatile Result published;
+    // State summaries omit some card-specific history. Cache ordering hints
+    // only, never reuse scores or abilities from another game instance.
+    private final Map<String, String> preferred = new HashMap<>();
 
-    private MadTurnSearch(UUID perspective, int width, int nodes, long millis) {
+    MadTurnSearch(UUID perspective, int nodes, int seconds, boolean combat) {
         this.perspective = perspective;
-        this.width = width;
         remaining = nodes;
-        deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(millis);
+        width = combat ? 128 : 16;
+        deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(Math.max(1, seconds));
     }
 
-    static void declare(Game game, UUID actor, boolean attack, int seconds) {
-        MadTurnSearch search = new MadTurnSearch(actor, 128, 512, Math.max(1L, seconds) * 1000);
-        Result result = search.choose(game, actor, attack, Integer.MIN_VALUE, Integer.MAX_VALUE);
-        if (result != null) {
-            apply(game, actor, attack, result.plan);
+    static final class Result {
+        final Ability play;
+        final Map<UUID, List<UUID>> plan;
+        final int value;
+
+        Result(Ability play, Map<UUID, List<UUID>> plan, int value) {
+            this.play = play;
+            this.plan = plan;
+            this.value = value;
+        }
+
+        String key() {
+            if (play == null) {
+                return plan.toString();
+            }
+            StringBuilder key = new StringBuilder().append(play.getSourceId()).append('/').append(play)
+                    .append(play.getModes().getSelectedModes()).append(play.getManaCostsToPay());
+            for (Target target : play.getTargets()) {
+                for (UUID id : target.getTargets()) {
+                    key.append('/').append(id).append('=').append(target.getTargetAmount(id));
+                }
+            }
+            return key.toString();
         }
     }
 
-    static int score(Game game, UUID player) {
-        if (game.checkIfGameIsOver()) {
-            return evaluate(game, player);
+    private static final class Decision {
+        final UUID actor;
+        final boolean attack;
+        final List<Ability> plays;
+
+        Decision(UUID actor, boolean attack, List<Ability> plays) {
+            this.actor = actor;
+            this.attack = attack;
+            this.plays = plays;
         }
-        MadTurnSearch search = new MadTurnSearch(player, 16, 48, 500);
-        Integer result = search.finish(search.copy(game), Integer.MIN_VALUE, Integer.MAX_VALUE);
-        return result == null ? evaluate(game, player) : result;
+    }
+
+    Result best() {
+        return published;
+    }
+
+    void search(Game initial, Boolean attack, int maxDepth) {
+        Game game = prepare(initial);
+        List<Ability> plays = attack == null ? options(game, perspective) : null;
+        if (plays != null && plays.size() == 1 && plays.get(0) instanceof PassAbility) {
+            return;
+        }
+        Decision root = new Decision(perspective, Boolean.TRUE.equals(attack), plays);
+        // Depth counts voluntary actions, never passes or phase changes.
+        for (int depth = 0; depth <= maxDepth && !exhausted(); depth++) {
+            deeper = false;
+            Result result = choose(game, root, depth, Integer.MIN_VALUE, Integer.MAX_VALUE, true);
+            if (interrupted || result == null) {
+                break;
+            }
+            published = result;
+            completedDepth = true;
+            if (!deeper) {
+                break;
+            }
+        }
+    }
+
+    private List<Ability> options(Game game, UUID actor) {
+        List<Ability> plays = ((SimulatedPlayer2) game.getPlayer(actor)).simulatePriority(game);
+        plays.removeIf(a -> !(a instanceof ActivatedAbility) || a instanceof StaticAbility);
+        ComputerPlayer6.optimize(game, plays);
+        return plays;
+    }
+
+    void request(Game game, UUID actor, boolean attack) {
+        pending = new Decision(actor, attack, null);
+        game.pause();
+    }
+
+    void priority(Game game, UUID actor) {
+        if (++priorities > 256 || exhausted()) {
+            interrupted = true;
+            game.pause();
+            return;
+        }
+        if (depthLeft <= 0) {
+            deeper = true;
+        } else {
+            List<Ability> plays = options(game, actor);
+            if (plays.size() > 1) {
+                pending = new Decision(actor, false, plays);
+                game.pause();
+                return;
+            }
+        }
+        game.getPlayer(actor).pass(game);
+    }
+
+    private Integer finish(Game game, int depth, int alpha, int beta) {
+        pending = null;
+        priorities = 0;
+        depthLeft = depth;
+        // Keep the passed flags. Only taking an action or resolving the stack
+        // reopens priority for players who have already passed.
+        int errors = game.getTotalErrorsCount();
+        game.getTurn().resumePlay(game, true);
+        if (game.getTotalErrorsCount() != errors) {
+            return null;
+        }
+        if (pending != null) {
+            Result result = choose(game, pending, depth, alpha, beta, false);
+            return result == null ? null : result.value;
+        }
+        return game.isPaused() ? null : evaluate(game, perspective);
+    }
+
+    private String position(Game game, Decision decision) {
+        StringBuilder key = new StringBuilder(game.getState().getValue(true, game));
+        key.append(game.getState().getStepNum());
+        for (Permanent permanent : game.getBattlefield().getAllPermanents()) {
+            key.append(permanent.getId()).append(permanent.hasSummoningSickness());
+        }
+        key.append(decision.actor).append(decision.plays == null ? decision.attack ? "attack" : "block" : "priority");
+        for (Player player : game.getPlayers().values()) {
+            key.append(player.getManaPool()).append('/').append(player.getLandsPlayed());
+        }
+        return key.toString();
+    }
+
+    private Result choose(Game game, Decision decision, int depth, int alpha, int beta, boolean root) {
+        if (exhausted()) {
+            interrupted = true;
+            return null;
+        }
+        UUID actor = decision.actor;
+        boolean maximize = actor.equals(perspective);
+        List<Result> moves = new ArrayList<>();
+        if (decision.plays == null) {
+            for (Map<UUID, List<UUID>> plan : plans(game, actor, decision.attack)) {
+                moves.add(new Result(null, plan, 0));
+            }
+        } else {
+            for (Ability play : decision.plays) {
+                moves.add(new Result(play, null, 0));
+            }
+        }
+        String position = position(game, decision);
+        if (!path.add(position)) {
+            // The same player reached the same decision without progress.
+            // Stop the cycle by passing, not by scoring the unresolved stack.
+            if (decision.plays == null) {
+                return null;
+            }
+            Game sim = copy(game);
+            sim.getState().resume();
+            sim.getPlayer(actor).pass(sim);
+            Integer value = finish(sim, depth, alpha, beta);
+            return value == null ? null : new Result(new PassAbility(), null, value);
+        }
+        String hint = preferred.get(position);
+        if (hint != null) {
+            for (int i = 0; i < moves.size(); i++) {
+                if (hint.equals(moves.get(i).key())) {
+                    moves.add(0, moves.remove(i));
+                    break;
+                }
+            }
+        }
+        Result best = null;
+        for (Result move : moves) {
+            if (exhausted() || interrupted) {
+                interrupted = true;
+                break;
+            }
+            remaining--;
+            Game sim = copy(game);
+            sim.getState().resume();
+            int nextDepth = depth;
+            if (move.play == null) {
+                if (!apply(sim, actor, decision.attack, move.plan) || !legal(sim, actor, decision.attack)) {
+                    continue;
+                }
+            } else if (move.play instanceof PassAbility) {
+                sim.getPlayer(actor).pass(sim);
+            } else {
+                if (!ComputerPlayer6.perform(sim, sim.getPlayer(actor), move.play.copy())) {
+                    continue;
+                }
+                sim.getState().handleSimultaneousEvent(sim);
+                sim.applyEffects();
+                nextDepth = Math.max(0, depth - 1);
+            }
+            // A fail-low bound equal to the incumbent is insufficient to
+            // replace it on a tie. Search one point below it at the root.
+            int lower = root && alpha > Integer.MIN_VALUE ? alpha - 1 : alpha;
+            Integer value = finish(sim, nextDepth, lower, beta);
+            if (value == null || interrupted) {
+                continue;
+            }
+            boolean main = game.getTurnStepType() == PhaseStep.PRECOMBAT_MAIN
+                    || game.getTurnStepType() == PhaseStep.POSTCOMBAT_MAIN;
+            boolean winning = value == (maximize ? GameStateEvaluator2.WIN_GAME_SCORE : GameStateEvaluator2.LOSE_GAME_SCORE);
+            // Prefer an equivalent immediate play in main phases when
+            // it uses a card in hand or improved the previous iteration.
+            boolean usefulNow = root && published != null && !(published.play instanceof PassAbility)
+                    && move.play != null && move.key().equals(published.key());
+            boolean preferNow = (winning || (main && (move.play instanceof SpellAbility || usefulNow
+                    || (move.play != null && move.play.getZone() == Zone.HAND))))
+                    && best != null && best.play instanceof PassAbility;
+            boolean defer = !winning && !main && move.play instanceof PassAbility;
+            if (best == null || (maximize ? value > best.value : value < best.value)
+                    || (value == best.value && (preferNow || defer))) {
+                best = new Result(move.play, move.plan, value);
+                if (root && !completedDepth) {
+                    published = best;
+                }
+            }
+            if (maximize) {
+                alpha = Math.max(alpha, value);
+            } else {
+                beta = Math.min(beta, value);
+            }
+            if (alpha >= beta || (winning && !(move.play instanceof PassAbility))) {
+                break;
+            }
+        }
+        if (best != null && !interrupted) {
+            preferred.put(position, best.key());
+        }
+        path.remove(position);
+        return best;
     }
 
     private static int evaluate(Game game, UUID player) {
@@ -81,6 +309,11 @@ final class MadTurnSearch {
     private Game copy(Game game) {
         Game sim = game.createSimulationForAI();
         sim.setGameOptions(game.getOptions().copy());
+        sim.setCustomData(this);
+        return sim;
+    }
+
+    private Game prepare(Game sim) {
         sim.getOptions().stopOnTurn = null;
         sim.setCustomData(this);
         for (Player player : sim.getPlayers().values()) {
@@ -89,79 +322,6 @@ final class MadTurnSearch {
             }
         }
         return sim;
-    }
-
-    void request(Game game, UUID actor, boolean attack) {
-        pending = actor;
-        attacking = attack;
-        game.pause();
-    }
-
-    void priority(Game game) {
-        if (++priorities > 256 || timedOut()) {
-            game.pause();
-        }
-    }
-
-    private Integer finish(Game game, int alpha, int beta) {
-        pending = null;
-        priorities = 0;
-        game.getState().resume();
-        game.getPlayers().resetPassed();
-        // Resume the interrupted step, including the declaration events. Calling
-        // Game.resume here would also play the next player's turn.
-        game.getTurn().resumePlay(game, true);
-        if (pending != null) {
-            Result result = choose(game, pending, attacking, alpha, beta);
-            return result == null ? null : result.value;
-        }
-        return game.isPaused() ? null : evaluate(game, perspective);
-    }
-
-    private static final class Result {
-        final Map<UUID, List<UUID>> plan;
-        final int value;
-
-        Result(Map<UUID, List<UUID>> plan, int value) {
-            this.plan = plan;
-            this.value = value;
-        }
-    }
-
-    private Result choose(Game game, UUID actor, boolean attack, int alpha, int beta) {
-        boolean maximize = actor.equals(perspective);
-        Result best = null;
-        if (exhausted()) {
-            return null;
-        }
-        for (Map<UUID, List<UUID>> plan : plans(game, actor, attack)) {
-            if (exhausted()) {
-                break;
-            }
-            Game sim = copy(game);
-            if (!apply(sim, actor, attack, plan) || !legal(sim, actor, attack)) {
-                continue;
-            }
-            remaining--;
-            Integer value = finish(sim, alpha, beta);
-            // An interrupted playout must not beat a completed line on a
-            // transient board (for example before lethal damage is dealt).
-            if (value == null) {
-                continue;
-            }
-            if (best == null || (maximize ? value > best.value : value < best.value)) {
-                best = new Result(plan, value);
-            }
-            if (maximize) {
-                alpha = Math.max(alpha, value);
-            } else {
-                beta = Math.min(beta, value);
-            }
-            if (alpha >= beta || value == (maximize ? GameStateEvaluator2.WIN_GAME_SCORE : GameStateEvaluator2.LOSE_GAME_SCORE)) {
-                break;
-            }
-        }
-        return best;
     }
 
     private static boolean legal(Game game, UUID actor, boolean attack) {
@@ -186,7 +346,7 @@ final class MadTurnSearch {
         return true;
     }
 
-    private static boolean apply(Game game, UUID actor, boolean attack, Map<UUID, List<UUID>> plan) {
+    static boolean apply(Game game, UUID actor, boolean attack, Map<UUID, List<UUID>> plan) {
         Player player = game.getPlayer(actor);
         for (Map.Entry<UUID, List<UUID>> assignment : plan.entrySet()) {
             UUID creature = assignment.getKey();

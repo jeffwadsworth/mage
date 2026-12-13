@@ -3,20 +3,17 @@ package mage.player.ai;
 import mage.MageObject;
 import mage.abilities.Ability;
 import mage.abilities.ActivatedAbility;
-import mage.abilities.TriggeredAbility;
 import mage.abilities.common.PassAbility;
 import mage.abilities.costs.mana.ManaCost;
 import mage.abilities.costs.mana.ManaCostsImpl;
 import mage.abilities.costs.mana.VariableManaCost;
 import mage.abilities.effects.Effect;
+import mage.constants.Zone;
 import mage.game.Game;
-import mage.game.events.GameEvent;
 import mage.game.match.MatchPlayer;
 import mage.game.permanent.Permanent;
-import mage.game.stack.StackAbility;
 import mage.players.Player;
 import mage.players.PlayerImpl;
-import mage.target.Target;
 import mage.target.TargetAmount;
 import org.apache.log4j.Logger;
 
@@ -30,8 +27,6 @@ import java.util.*;
 public final class SimulatedPlayer2 extends ComputerPlayer {
 
     private static final Logger logger = Logger.getLogger(SimulatedPlayer2.class);
-
-    private static final boolean AI_SIMULATE_ALL_BAD_AND_GOOD_TARGETS = false; // TODO: enable and do performance test (it's increase calculations by x2, but is it useful?)
 
     private boolean isSimulatedPlayer;
     private Player originalPlayer; // copy of the original player, source of choices/results in tests
@@ -69,8 +64,7 @@ public final class SimulatedPlayer2 extends ComputerPlayer {
      * Find all playable abilities with all possible targets (targets already selected in ability)
      */
     public List<Ability> simulatePriority(Game game) {
-        Game sim = game.createSimulationForAI();
-        List<Ability> allActions = simulateOptions(sim);
+        List<Ability> allActions = simulateOptions(game);
 
         if (logger.isTraceEnabled()) {
             for (Ability a : allActions) {
@@ -102,6 +96,10 @@ public final class SimulatedPlayer2 extends ComputerPlayer {
         List<Ability> allActions = new ArrayList<>();
         List<ActivatedAbility> playables = game.getPlayer(playerId).getPlayable(game, isSimulatedPlayer);
         for (ActivatedAbility ability : playables) {
+            // The engine also scans all hands for effects such as Sen Triplets.
+            if (!isSimulatedPlayer && game.getState().getZone(ability.getSourceId()) == Zone.HAND) {
+                continue;
+            }
             if (ability.isManaAbility()) {
                 continue;
             }
@@ -169,87 +167,38 @@ public final class SimulatedPlayer2 extends ComputerPlayer {
             return options;
         }
 
-        // remove invalid targets
-        // TODO: is it useless cause it already filtered before?
         options.removeIf(option -> !option.getTargets().isChosen(game));
-
-        if (AI_SIMULATE_ALL_BAD_AND_GOOD_TARGETS) {
-            return options;
-        }
-
-        // determine if all effects are bad or good
-        Iterator<Ability> iterator = options.iterator();
-        boolean bad = true;
-        boolean good = true;
-
-        // TODO: add custom outcome from ability?
+        boolean good = false;
+        boolean bad = false;
         for (Effect effect : ability.getEffects()) {
             if (effect.getOutcome().isGood()) {
-                bad = false;
+                good = true;
             } else {
-                good = false;
+                bad = true;
             }
         }
-
-        if (bad) {
-            // remove its own creatures, player itself for bad effects with one target
-            while (iterator.hasNext()) {
-                Ability ability1 = iterator.next();
-                if (ability1.getTargets().size() == 1 && ability1.getTargets().get(0).getTargets().size() == 1) {
-                    Permanent permanent = game.getPermanent(ability1.getFirstTarget());
-                    if (permanent != null && !game.getOpponents(playerId, true).contains(permanent.getControllerId())) {
-                        iterator.remove();
-                        continue;
-                    }
-                    if (ability1.getFirstTarget().equals(playerId)) {
-                        iterator.remove();
-                    }
-                }
-            }
-        }
-        if (good && !bad && !options.isEmpty()
-                && options.get(0).getTargets().size() == 1
-                && options.get(0).getTargets().get(0) instanceof TargetAmount) {
-            // A split benefit can produce hundreds of distributions. Prefer
-            // spending it entirely on our side, but keep mandatory splits if
-            // every legal allocation needs an opposing target.
+        if (good != bad && options.size() > 1) {
+            // simulatePriority reverses this list. Try conventional targets
+            // first, but keep legal alternatives such as damaging our own
+            // creature to trigger an ability.
             Set<UUID> opponents = game.getOpponents(playerId, true);
-            List<Ability> friendly = new ArrayList<>();
-            for (Ability option : options) {
-                boolean helpsOpponent = false;
-                for (UUID id : option.getTargets().get(0).getTargets()) {
-                    Permanent permanent = game.getPermanent(id);
-                    if (opponents.contains(permanent == null ? id : permanent.getControllerId())) {
-                        helpsOpponent = true;
-                        break;
+            boolean beneficial = good;
+            options.sort(Comparator.comparingInt((Ability option) -> {
+                int score = 0;
+                for (mage.target.Target target : option.getTargets()) {
+                    for (UUID id : target.getTargets()) {
+                        Permanent permanent = game.getPermanent(id);
+                        UUID owner = permanent == null ? id : permanent.getControllerId();
+                        if (opponents.contains(owner) == beneficial) {
+                            score--;
+                        }
                     }
                 }
-                if (!helpsOpponent) {
-                    friendly.add(option);
-                }
-            }
-            // simulatePriority reverses the options. On equal scores prefer
-            // spreading benefits to limit the cost of losing one permanent.
-            friendly.sort(Comparator.comparingInt(option -> option.getTargets().get(0).getTargets().size()));
-            return friendly.isEmpty() ? options : friendly;
+                return score;
+            }).thenComparingInt(option -> beneficial && option.getTargets().size() == 1
+                    && option.getTargets().get(0) instanceof TargetAmount
+                    ? option.getTargets().get(0).getTargets().size() : 0));
         }
-        if (good) {
-            // remove opponent creatures and opponent for only good effects with one target
-            while (iterator.hasNext()) {
-                Ability ability1 = iterator.next();
-                if (ability1.getTargets().size() == 1 && ability1.getTargets().get(0).getTargets().size() == 1) {
-                    Permanent permanent = game.getPermanent(ability1.getFirstTarget());
-                    if (permanent != null && game.getOpponents(playerId, true).contains(permanent.getControllerId())) {
-                        iterator.remove();
-                        continue;
-                    }
-                    if (game.getOpponents(playerId, true).contains(ability1.getFirstTarget())) {
-                        iterator.remove();
-                    }
-                }
-            }
-        }
-
         return options;
     }
 
@@ -268,70 +217,12 @@ public final class SimulatedPlayer2 extends ComputerPlayer {
     }
 
     @Override
-    public boolean triggerAbility(TriggeredAbility source, Game game) {
-        if (game.getCustomData() instanceof MadTurnSearch) {
-            return super.triggerAbility(source, game);
-        }
-        Ability ability = source.copy();
-        List<Ability> options = getPlayableOptions(ability, game);
-        if (options.isEmpty()) {
-            // no options - activate as is
-            logger.debug("simulating -- triggered ability:" + ability);
-            game.getStack().push(game, new StackAbility(ability, playerId));
-            if (ability.activate(game, false) && ability.isUsesStack()) {
-                game.fireEvent(new GameEvent(GameEvent.EventType.TRIGGERED_ABILITY, ability.getId(), ability, ability.getControllerId()));
-            }
-            game.applyEffects();
-            game.getPlayers().resetPassed();
-        } else {
-            // many options - activate and add to sims tree
-            // TODO: AI run all sims, but do not use best option for triggers yet
-            SimulationNode2 parent = (SimulationNode2) game.getCustomData();
-            int depth = parent.getDepth() - 1;
-            if (depth == 0) {
-                return true;
-            }
-            logger.debug("simulating -- triggered ability - adding children:" + options.size());
-            for (Ability option : options) {
-                addAbilityNode(parent, option, depth, game);
-            }
-        }
-        return true;
-    }
-
-    protected void addAbilityNode(SimulationNode2 parent, Ability ability, int depth, Game game) {
-        Game sim = game.createSimulationForAI();
-        sim.getStack().push(sim, new StackAbility(ability, playerId));
-        if (ability.activate(sim, false) && ability.isUsesStack()) {
-            sim.fireEvent(new GameEvent(GameEvent.EventType.TRIGGERED_ABILITY, ability.getId(), ability, ability.getControllerId()));
-        }
-        sim.applyEffects();
-        SimulationNode2 newNode = new SimulationNode2(parent, sim, depth, playerId);
-        logger.debug("simulating -- node #:" + newNode.getCount() + " triggered ability option");
-        for (Target target : ability.getTargets()) {
-            for (UUID targetId : target.getTargets()) {
-                newNode.getTargets().add(targetId); // save for info only (real targets in newNode.game.stack already)
-            }
-        }
-        parent.children.add(newNode);
-    }
-
-    @Override
     public boolean priority(Game game) {
         if (game.getCustomData() instanceof MadTurnSearch) {
-            ((MadTurnSearch) game.getCustomData()).priority(game);
+            ((MadTurnSearch) game.getCustomData()).priority(game, playerId);
+        } else {
             pass(game);
-            return false;
         }
-        // simulated player do nothing - it must pass until stack resolve to see final game score after action apply
-
-        // it's a workaround for Karn Liberated restart ability (see CommandersGameRestartTest)
-        // reason: restarted game is broken (miss clear code of some game/player data?) and ai can't simulate it
-        // so game is freezes on non empty stack (last part of karn's restart ability)
-        if (game.getStack().isEmpty()) {
-            game.pause();
-        }
-        pass(game);
         return false;
     }
 

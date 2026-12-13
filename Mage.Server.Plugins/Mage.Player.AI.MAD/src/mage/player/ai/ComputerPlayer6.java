@@ -1,113 +1,53 @@
 package mage.player.ai;
 
-import mage.MageObject;
 import mage.abilities.Ability;
 import mage.abilities.ActivatedAbility;
+import mage.abilities.PlayLandAbility;
 import mage.abilities.SpellAbility;
-import mage.abilities.StaticAbility;
 import mage.abilities.common.PassAbility;
-import mage.abilities.effects.Effect;
-import mage.abilities.effects.SearchEffect;
-import mage.cards.Cards;
-import mage.choices.Choice;
-import mage.constants.Outcome;
 import mage.constants.RangeOfInfluence;
 import mage.game.Game;
-import mage.game.combat.Combat;
 import mage.game.events.GameEvent;
-import mage.game.permanent.Permanent;
-import mage.game.stack.StackAbility;
-import mage.game.stack.StackObject;
 import mage.player.ai.mad.optimizers.TreeOptimizer;
 import mage.player.ai.mad.optimizers.impl.*;
-import mage.player.ai.score.GameStateEvaluator2;
 import mage.players.Player;
 import mage.target.Target;
-import mage.target.TargetAmount;
-import mage.target.TargetCard;
-import mage.util.CardUtil;
 import mage.util.ThreadUtils;
 import mage.util.XmageThreadFactory;
 import org.apache.log4j.Logger;
 
 import java.util.*;
 import java.util.concurrent.*;
-import java.util.stream.Collectors;
 
-/**
- * AI: server side bot with game simulations (mad bot, part of implementation)
- *
- * @author nantuko, JayDi85
- */
+/** Shared search and execution for MAD. */
 public class ComputerPlayer6 extends ComputerPlayer {
-
     private static final Logger logger = Logger.getLogger(ComputerPlayer6.class);
+    private static final ExecutorService workers = Executors.newFixedThreadPool(
+            COMPUTER_MAX_THREADS_FOR_SIMULATIONS, new XmageThreadFactory(ThreadUtils.THREAD_PREFIX_AI_SIMULATION_MAD));
+    private static final List<TreeOptimizer> optimizers = Arrays.asList(new WrongCodeUsageOptimizer(),
+            new LevelUpOptimizer(), new EquipOptimizer(), new DiscardCardOptimizer(), new OutcomeOptimizer());
 
-    // TODO: add and research maxNodes logs, is it good to increase from 5000 to 50000 for better results?
-    // TODO: increase maxNodes due AI skill level like max depth?
-    private static final int MAX_SIMULATED_NODES_PER_CALC = 5000;
-    private static final int MAX_SIMULATED_NODES_PER_ERROR = 5100; // TODO: debug only, set low value to find big calculations
-
-    // same params as Executors.newFixedThreadPool
-    // no needs errors check in afterExecute here cause that pool used for FutureTask with result check already
-    private static final ExecutorService threadPoolSimulations = new ThreadPoolExecutor(
-            COMPUTER_MAX_THREADS_FOR_SIMULATIONS,
-            COMPUTER_MAX_THREADS_FOR_SIMULATIONS,
-            0L,
-            TimeUnit.MILLISECONDS,
-            new LinkedBlockingQueue<>(),
-            new XmageThreadFactory(ThreadUtils.THREAD_PREFIX_AI_SIMULATION_MAD)
-    );
-    protected int maxDepth;
-    protected int maxNodes;
-    protected int maxThinkTimeSecs;
-    protected LinkedList<Ability> actions = new LinkedList<>();
-    protected Combat combat;
-    protected SimulationNode2 root;
-
-    protected Set<String> actionCache;
-    private static final List<TreeOptimizer> optimizers = new ArrayList<>();
-    protected int cacheTurn = -1;
-    protected static final String BLANKS = "...............................................";
-
-    static {
-        optimizers.add(new WrongCodeUsageOptimizer());
-        optimizers.add(new LevelUpOptimizer());
-        optimizers.add(new EquipOptimizer());
-        optimizers.add(new DiscardCardOptimizer());
-        optimizers.add(new OutcomeOptimizer());
-    }
+    private final int maxDepth;
+    private int maxThinkTimeSecs;
+    private int cacheTurn = -1;
+    private final Set<String> actionCache = new HashSet<>();
 
     public ComputerPlayer6(String name, RangeOfInfluence range, int skill) {
         super(name, range);
-        if (skill < 4) {
-            maxDepth = 4; // TODO: can be increased to support better calculations? (example = 8, skill * 2)
-        } else {
-            maxDepth = skill;
-        }
-        maxThinkTimeSecs = skill * 3;
-        maxNodes = MAX_SIMULATED_NODES_PER_CALC;
-        this.actionCache = new HashSet<>();
+        maxDepth = Math.max(4, skill);
+        maxThinkTimeSecs = Math.max(1, skill * 3);
     }
 
     public ComputerPlayer6(final ComputerPlayer6 player) {
         super(player);
-        this.maxDepth = player.maxDepth;
-        this.cacheTurn = player.cacheTurn;
-        if (player.combat != null) {
-            this.combat = player.combat.copy();
-        }
-        this.actions.addAll(player.actions);
-        this.maxNodes = player.maxNodes;
-        this.maxThinkTimeSecs = player.maxThinkTimeSecs;
-        this.actionCache = new HashSet<>(player.actionCache);
+        maxDepth = player.maxDepth;
+        maxThinkTimeSecs = player.maxThinkTimeSecs;
+        cacheTurn = player.cacheTurn;
+        actionCache.addAll(player.actionCache);
     }
 
-    /**
-     * Change simulation timeout - used for AI stability tests only
-     */
-    public void setMaxThinkTimeSecs(int maxThinkTimeSecs) {
-        this.maxThinkTimeSecs = maxThinkTimeSecs;
+    public void setMaxThinkTimeSecs(int seconds) {
+        maxThinkTimeSecs = seconds;
     }
 
     @Override
@@ -115,823 +55,98 @@ public class ComputerPlayer6 extends ComputerPlayer {
         return new ComputerPlayer6(this);
     }
 
-    protected void printBattlefieldScore(Game game, String info) {
-        if (logger.isInfoEnabled()) {
-            logger.info("");
-            logger.info("=================== " + info + ", turn " + game.getTurnNum() + ", " + game.getPlayer(game.getPriorityPlayerId()).getName() + " ===================");
-            logger.info("[Stack]: " + game.getStack());
-            printBattlefieldScore(game, playerId);
-            for (UUID opponentId : game.getOpponents(playerId)) {
-                printBattlefieldScore(game, opponentId);
-            }
-        }
-    }
-
-    protected void printBattlefieldScore(Game game, UUID playerId) {
-        // hand
-        Player player = game.getPlayer(playerId);
-        GameStateEvaluator2.PlayerEvaluateScore score = GameStateEvaluator2.evaluate(playerId, game);
-        logger.info(new StringBuilder("[").append(game.getPlayer(playerId).getName()).append("]")
-                .append(", life = ").append(player.getLife())
-                .append(", score = ").append(score.getTotalScore())
-                .append(" (").append(score.getPlayerInfoFull()).append(")")
-                .toString());
-        String cardsInfo = player.getHand().getCards(game).stream()
-                .map(card -> card.getName() + ":" + GameStateEvaluator2.HAND_CARD_SCORE) // TODO: add card score here after implement
-                .collect(Collectors.joining("; "));
-        StringBuilder sb = new StringBuilder("-> Hand: [")
-                .append(cardsInfo)
-                .append("]");
-        logger.info(sb.toString());
-
-        // battlefield
-        sb.setLength(0);
-        String ownPermanentsInfo = game.getBattlefield().getAllPermanents().stream()
-                .filter(p -> p.isOwnedBy(player.getId()))
-                .map(p -> p.getName()
-                        + (p.isTapped() ? ",tapped" : "")
-                        + (p.isAttacking() ? ",attacking" : "")
-                        + (p.getBlocking() > 0 ? ",blocking" : "")
-                        + ":" + GameStateEvaluator2.evaluatePermanent(p, game, true))
-                .collect(Collectors.joining("; "));
-        sb.append("-> Permanents: [").append(ownPermanentsInfo).append("]");
-        logger.info(sb.toString());
-    }
-
-    protected void act(Game game) {
-        if (actions == null
-                || actions.isEmpty()) {
-            pass(game);
-        } else {
-            boolean usedStack = false;
-            while (actions.peek() != null) {
-                Ability ability = actions.poll();
-                // example: ===> SELECTED ACTION for PlayerA: Play Swamp
-                logger.info(String.format("===> SELECTED ACTION for %s: %s",
-                        getName(),
-                        getAbilityAndSourceInfo(game, ability, true)
-                ));
-                if (!ability.getTargets().isEmpty()) {
-                    for (Target target : ability.getTargets()) {
-                        for (UUID id : target.getTargets()) {
-                            target.updateTarget(id, game);
-                            if (!target.isNotTarget()) {
-                                game.addSimultaneousEvent(GameEvent.getEvent(GameEvent.EventType.TARGETED, id, ability, ability.getControllerId()));
-                            }
-                        }
-                    }
-                }
-                this.activateAbility((ActivatedAbility) ability, game);
-                if (ability.isUsesStack()) {
-                    usedStack = true;
-                }
-            }
-            if (usedStack) {
-                pass(game);
-            }
-        }
-    }
-
-    protected int addActions(SimulationNode2 node, int depth, int alpha, int beta) {
-        boolean stepFinished = false;
-        int val;
-        if (logger.isTraceEnabled()
-                && node != null
-                && node.getAbilities() != null
-                && !node.getAbilities().toString().equals("[Pass]")) {
-            logger.trace("Add Action [" + depth + "] " + node.getAbilities().toString() + "  a: " + alpha + " b: " + beta);
-        }
-        Game game = node.getGame();
-        if (!COMPUTER_DISABLE_TIMEOUT_IN_GAME_SIMULATIONS && Thread.currentThread().isInterrupted()) {
-            logger.debug("AI game sim interrupted by timeout");
-            return GameStateEvaluator2.evaluate(playerId, game).getTotalScore();
-        }
-        // Condition to stop deeper simulation
-        if (node.getCount() > MAX_SIMULATED_NODES_PER_ERROR) {
-            // how-to fix: make sure you are disabled debug mode by COMPUTER_DISABLE_TIMEOUT_IN_GAME_SIMULATIONS = false
-            throw new IllegalStateException("AI ERROR: too much nodes (possible actions)");
-        }
-        if (depth <= 0
-                || node.getCount() > maxNodes
-                || game.checkIfGameIsOver()) {
-            val = MadTurnSearch.score(game, playerId);
-            if (logger.isTraceEnabled()) {
-                StringBuilder sb = new StringBuilder("Add Actions -- reached end state  <").append(val).append('>');
-                SimulationNode2 logNode = node;
-                do {
-                    sb.append(new StringBuilder(" <- [" + logNode.getDepth() + ']' + (logNode.getAbilities() != null ? logNode.getAbilities().toString() : "[empty]")));
-                    logNode = logNode.getParent();
-                } while ((logNode.getParent() != null));
-                logger.trace(sb);
-            }
-        } else if (!node.getChildren().isEmpty()) {
-            if (logger.isDebugEnabled()) {
-                StringBuilder sb = new StringBuilder("Add Action [").append(depth)
-                        .append("] -- something added children ")
-                        .append(node.getAbilities() != null ? node.getAbilities().toString() : "null")
-                        .append(" added children: ").append(node.getChildren().size()).append(" (");
-                for (SimulationNode2 logNode : node.getChildren()) {
-                    sb.append(logNode.getAbilities() != null ? logNode.getAbilities().toString() : "null").append(", ");
-                }
-                sb.append(')');
-                logger.debug(sb);
-            }
-            val = minimaxAB(node, depth - 1, alpha, beta);
-        } else {
-            logger.trace("Add Action -- alpha: " + alpha + " beta: " + beta + " depth:" + depth + " step:" + game.getTurnStepType() + " for player:" + game.getPlayer(game.getActivePlayerId()).getName());
-            if (allPassed(game)) {
-                if (!game.getStack().isEmpty()) {
-                    resolve(node, depth, game);
-                } else {
-                    stepFinished = true;
-                }
-            }
-
-            if (game.checkIfGameIsOver()) {
-                val = GameStateEvaluator2.evaluate(playerId, game).getTotalScore();
-            } else if (stepFinished) {
-                val = MadTurnSearch.score(game, playerId);
-            } else if (!node.getChildren().isEmpty()) {
-                if (logger.isDebugEnabled()) {
-                    StringBuilder sb = new StringBuilder("Add Action [").append(depth)
-                            .append("] -- trigger ")
-                            .append(node.getAbilities() != null ? node.getAbilities().toString() : "null")
-                            .append(" added children: ").append(node.getChildren().size()).append(" (");
-                    for (SimulationNode2 logNode : node.getChildren()) {
-                        sb.append(logNode.getAbilities() != null ? logNode.getAbilities().toString() : "null").append(", ");
-                    }
-                    sb.append(')');
-                    logger.debug(sb);
-                }
-                val = minimaxAB(node, depth - 1, alpha, beta);
-            } else {
-                val = simulatePriority(node, game, depth, alpha, beta);
-            }
-        }
-        node.setScore(val);
-        logger.trace("returning -- score: " + val + " depth:" + depth + " step:" + game.getTurnStepType() + " for player:" + game.getPlayer(node.getPlayerId()).getName());
-        return val;
-
-    }
-
-    protected boolean getNextAction(Game game) {
-        if (root != null
-                && !root.children.isEmpty()) {
-            SimulationNode2 test = root;
-            root = root.children.get(0);
-            while (!root.children.isEmpty()
-                    && !root.playerId.equals(playerId)) {
-                test = root;
-                root = root.children.get(0);
-            }
-            logger.trace("Sim getNextAction -- game value:" + game.getState().getValue(true) + " test value:" + test.gameValue);
-            if (root.playerId.equals(playerId)
-                    && root.abilities != null
-                    && game.getState().getValue(true).hashCode() == test.gameValue) {
-                logger.info("simulating -- continuing previous actions chain");
-                actions = new LinkedList<>(root.abilities);
-                combat = root.combat;
-                return true;
-            } else {
-                if (root.abilities == null || root.abilities.isEmpty()) {
-                    logger.info("simulating -- need re-calculation (no more actions)");
-                } else if (game.getState().getValue(true).hashCode() != test.gameValue) {
-                    logger.info("simulating -- need re-calculation (game state changed between actions)");
-                } else if (!root.playerId.equals(playerId)) {
-                    // TODO: need research, why need playerId and why it taken from stack objects as controller
-                    logger.info("simulating -- need re-calculation (active controller changed)");
-                } else {
-                    logger.info("simulating -- need re-calculation (unknown reason)");
-                }
-                return false;
-            }
-        }
-        return false;
-    }
-
-    protected int minimaxAB(SimulationNode2 node, int depth, int alpha, int beta) {
-        logger.trace("Sim minimaxAB [" + depth + "] -- a: " + alpha + " b: " + beta + " <" + (node != null ? node.getScore() : "null") + '>');
-        UUID currentPlayerId = node.getGame().getPlayerList().get();
-        SimulationNode2 bestChild = null;
-        for (SimulationNode2 child : node.getChildren()) {
-            Combat _combat = child.getCombat();
-            if (alpha >= beta) {
-                break;
-            }
-            if (node.getCount() > MAX_SIMULATED_NODES_PER_ERROR) {
-                throw new IllegalStateException("AI ERROR: too much nodes (possible actions)");
-            }
-            if (node.getCount() > maxNodes) {
-                break;
-            }
-            int val = addActions(child, depth - 1, alpha, beta);
-            if (!currentPlayerId.equals(playerId)) {
-                if (val < beta) {
-                    beta = val;
-                    bestChild = child;
-                    if (node.getCombat() == null) {
-                        node.setCombat(_combat);
-                        bestChild.setCombat(_combat);
-                    }
-                }
-                // no need to check other actions
-                if (val == GameStateEvaluator2.LOSE_GAME_SCORE) {
-                    logger.debug("lose - break");
-                    break;
-                }
-            } else {
-                if (val > alpha) {
-                    alpha = val;
-                    bestChild = child;
-                    if (node.getCombat() == null) {
-                        node.setCombat(_combat);
-                        bestChild.setCombat(_combat);
-                    }
-                }
-                // no need to check other actions
-                if (val == GameStateEvaluator2.WIN_GAME_SCORE) {
-                    logger.debug("win - break");
-                    break;
-                }
-            }
-        }
-        node.children.clear();
-        if (bestChild != null) {
-            node.children.add(bestChild);
-        }
-        if (!currentPlayerId.equals(playerId)) {
-            return beta;
-        } else {
-            return alpha;
-        }
-    }
-
-    protected SearchEffect getSearchEffect(StackAbility ability) {
-        for (Effect effect : ability.getEffects()) {
-            if (effect instanceof SearchEffect) {
-                return (SearchEffect) effect;
-            }
-        }
-        return null;
-    }
-
-    protected void resolve(SimulationNode2 node, int depth, Game game) {
-        StackObject stackObject = game.getStack().getFirstOrNull();
-        if (stackObject == null) {
-            throw new IllegalStateException("Catch empty stack on resolve (something wrong with sim code)");
-        }
-        if (stackObject instanceof StackAbility) {
-            // AI hint for search effects (calc all possible cards for best score)
-            SearchEffect effect = getSearchEffect((StackAbility) stackObject);
-            if (effect != null
-                    && stackObject.getControllerId().equals(playerId)) {
-                Target target = effect.getTarget();
-                if (!target.isChoiceCompleted(getId(), (StackAbility) stackObject, game, null)) {
-                    for (UUID targetId : target.possibleTargets(stackObject.getControllerId(), stackObject.getStackAbility(), game)) {
-                        Game sim = game.createSimulationForAI();
-                        StackAbility newAbility = (StackAbility) stackObject.copy();
-                        SearchEffect newEffect = getSearchEffect(newAbility);
-                        newEffect.getTarget().addTarget(targetId, newAbility, sim);
-                        sim.getStack().push(sim, newAbility);
-                        SimulationNode2 newNode = new SimulationNode2(node, sim, depth, stackObject.getControllerId());
-                        node.children.add(newNode);
-                        newNode.getTargets().add(targetId);
-                        logger.trace("Sim search -- node#: " + node.getCount() + " for player: " + sim.getPlayer(stackObject.getControllerId()).getName());
-                    }
-                    return;
-                }
-            }
-        }
-        stackObject.resolve(game);
-        if (stackObject instanceof StackAbility) {
-            game.getStack().remove(stackObject, game);
-        }
-        game.applyEffects();
-        game.getPlayers().resetPassed();
-        game.getPlayerList().setCurrent(game.getActivePlayerId());
-    }
-
-    /**
-     * Base call for simulation of AI actions
-     *
-     * @return
-     */
-    protected Integer addActionsTimed() {
-        // TODO: all actions added and calculated one by one,
-        //  multithreading do not supported here
-        // run new game simulation in parallel thread
-        SimulationNode2 searchRoot = root;
-        FutureTask<Integer> task = new FutureTask<>(() -> addActions(searchRoot, maxDepth, Integer.MIN_VALUE, Integer.MAX_VALUE));
-        threadPoolSimulations.execute(task);
+    private MadTurnSearch.Result search(Game game, UUID actor, Boolean attack) {
+        int seconds = COMPUTER_DISABLE_TIMEOUT_IN_GAME_SIMULATIONS ? 3600 : maxThinkTimeSecs;
+        MadTurnSearch search = new MadTurnSearch(actor, 768, Math.min(seconds, 3), attack != null);
+        // Never let a timed-out worker retain or modify the live match.
+        Game initial = game.createSimulationForAI();
+        initial.setGameOptions(game.getOptions().copy());
+        Future<?> task = workers.submit(() -> search.search(initial, attack, maxDepth));
         try {
-            int maxSeconds = maxThinkTimeSecs;
-            if (COMPUTER_DISABLE_TIMEOUT_IN_GAME_SIMULATIONS) {
-                maxSeconds = 3600;
-            }
-            logger.debug("maxThink: " + maxSeconds + " seconds ");
-            Integer res = task.get(maxSeconds, TimeUnit.SECONDS);
-            if (res != null) {
-                return res;
-            }
-        } catch (TimeoutException | InterruptedException e) {
-            // AI thinks too long
-            // how-to fix: look at stack info - it can contain bad ability with infinite choose dialog
-            logger.warn("");
-            logger.warn("AI player thinks too long (report it to github):");
-            logger.warn(" - player: " + getName());
-            logger.warn(" - battlefield size: " + root.game.getBattlefield().getAllPermanents().size());
-            logger.warn(" - stack: " + root.game.getStack());
-            logger.warn(" - game: " + root.game);
-            printFreezeNode(root);
-            logger.warn("");
+            task.get(seconds, TimeUnit.SECONDS);
+        } catch (TimeoutException e) {
             task.cancel(true);
+        } catch (InterruptedException e) {
+            task.cancel(true);
+            Thread.currentThread().interrupt();
         } catch (ExecutionException e) {
-            // game error
-            logger.error("AI player catch game error in simulation - " + getName() + " - " + root.game + ": " + e, e);
-            task.cancel(true);
-            // real games: must catch and log
-            // unit tests: must raise again for fast fail
-            if (this.isTestMode() && this.isFastFailInTestMode()) {
-                throw new IllegalStateException("One of the simulated games raise the error: " + e, e);
+            if (isTestMode() && isFastFailInTestMode()) {
+                throw new IllegalStateException("MAD simulation failed", e.getCause());
             }
-        } catch (Throwable e) {
-            // ?
-            logger.error("AI simulation catch unknown error: " + e, e);
-            task.cancel(true);
+            logger.error("MAD simulation failed", e.getCause());
         }
-        //TODO: timeout handling
-        return 0;
+        return search.best();
     }
 
-    private void printFreezeNode(SimulationNode2 root) {
-        // print simple tree - there are possible multiple child nodes, but ignore it - same for abilities
-        List<String> chain = new ArrayList<>();
-        SimulationNode2 node = root;
-        while (node != null) {
-            if (node.abilities != null && !node.abilities.isEmpty()) {
-                Ability ability = node.abilities.get(0);
-                String sourceInfo = CardUtil.getSourceIdName(node.game, ability);
-                chain.add(String.format("%s: %s",
-                        (sourceInfo.isEmpty() ? "unknown" : sourceInfo),
-                        ability
-                ));
+    @Override
+    public boolean priority(Game game) {
+        game.resumeTimer(getTurnControlledBy());
+        try {
+            game.getState().setPriorityPlayerId(playerId);
+            game.firePriorityEvent(playerId);
+            if (cacheTurn != game.getTurnNum()) {
+                cacheTurn = game.getTurnNum();
+                actionCache.clear();
             }
-            node = node.children == null || node.children.isEmpty() ? null : node.children.get(0);
-        }
-        logger.warn("Possible freeze chain:");
-        if (root != null && chain.isEmpty()) {
-            logger.warn(" - unknown use case (too many possible targets?)"); // maybe can't finish any calc, maybe related to target options
-        }
-        chain.forEach(s -> {
-            logger.warn(" - " + s);
-        });
-    }
-
-    protected int simulatePriority(SimulationNode2 node, Game game, int depth, int alpha, int beta) {
-        if (!COMPUTER_DISABLE_TIMEOUT_IN_GAME_SIMULATIONS && Thread.currentThread().isInterrupted()) {
-            logger.debug("AI game sim interrupted by timeout");
-            return GameStateEvaluator2.evaluate(playerId, game).getTotalScore();
-        }
-        node.setGameValue(game.getState().getValue(true).hashCode());
-        SimulatedPlayer2 currentPlayer = (SimulatedPlayer2) game.getPlayer(game.getPlayerList().get());
-        SimulationNode2 bestNode = null;
-        List<Ability> allActions = currentPlayer.simulatePriority(game);
-        optimize(game, allActions);
-        if (depth == maxDepth && allActions.size() == 1 && allActions.get(0) instanceof PassAbility) {
-            // No choice at the root. Descendant passes still need a turn score.
-            return GameStateEvaluator2.evaluate(playerId, game).getTotalScore();
-        }
-        int startedScore = GameStateEvaluator2.evaluate(this.getId(), node.getGame()).getTotalScore();
-        if (logger.isInfoEnabled()
-                && !allActions.isEmpty()
-                && depth == maxDepth) {
-            logger.info(String.format("POSSIBLE ACTION CHAINS for %s (%d, started score: %d)%s",
-                    getName(),
-                    allActions.size(),
-                    startedScore,
-                    (actions.isEmpty() ? "" : ":")
-            ));
-            for (int i = 0; i < allActions.size(); i++) {
-                // print possible actions with detailed targets
-                Ability possibleAbility = allActions.get(i);
-                logger.info(String.format("-> #%d (%s)", i + 1, getAbilityAndSourceInfo(game, possibleAbility, true)));
-            }
-        }
-        int actionNumber = 0;
-        int bestValSubNodes = Integer.MIN_VALUE;
-        for (Ability action : allActions) {
-            actionNumber++;
-            if (!COMPUTER_DISABLE_TIMEOUT_IN_GAME_SIMULATIONS && Thread.currentThread().isInterrupted()) {
-                logger.info("Sim Prio [" + depth + "] -- interrupted");
-                break;
-            }
-            Game sim = game.createSimulationForAI();
-            if (!(action instanceof StaticAbility) //for MorphAbility, etc
-                    && sim.getPlayer(currentPlayer.getId()).activateAbility((ActivatedAbility) action.copy(), sim)) {
-                sim.applyEffects();
-                if (checkForRepeatedAction(sim, node, action, currentPlayer.getId())) {
-                    logger.debug("Sim Prio [" + depth + "] -- repeated action: " + action);
-                    continue;
-                }
-                if (!sim.checkIfGameIsOver()
-                        && (action.isUsesStack() || action instanceof PassAbility)) {
-                    // skip priority for opponents before stack resolve
-                    UUID nextPlayerId = sim.getPlayerList().get();
-                    do {
-                        sim.getPlayer(nextPlayerId).pass(sim);
-                        nextPlayerId = sim.getPlayerList().getNext();
-                    } while (!Objects.equals(nextPlayerId, this.getId()));
-                }
-                SimulationNode2 newNode = new SimulationNode2(node, sim, action, depth, currentPlayer.getId());
-                sim.checkStateAndTriggered();
-                int finalScore;
-                if (action instanceof PassAbility && sim.getStack().isEmpty()) {
-                    // no more next actions, it's a final score
-                    finalScore = MadTurnSearch.score(sim, playerId);
-                } else {
-                    // resolve current action and calc all next actions to find best score (return max possible score)
-                    finalScore = addActions(newNode, depth - 1, alpha, beta);
-                }
-                logger.debug("Sim Prio " + BLANKS.substring(0, 2 + (maxDepth - depth) * 3) + '[' + depth + "]#" + actionNumber + " <" + finalScore + "> - (" + action + ") ");
-
-                // Hints on data:
-                // * node - started game with executed command (pay and put on stack)
-                // * newNode - resolved game with resolved command (resolve stack)
-                // * node.children - rewrites to store only best tree (e.g. contains only final data)
-                // * node.score - rewrites to store max score (e.g. contains only final data)
-                if (logger.isInfoEnabled()
-                        && depth >= maxDepth) {
-                    // show final calculated score and best actions chain from it
-                    List<SimulationNode2> fullChain = new ArrayList<>();
-                    fullChain.add(newNode);
-                    SimulationNode2 finalNode = newNode;
-                    while (!finalNode.getChildren().isEmpty()) {
-                        finalNode = finalNode.getChildren().get(0);
-                        fullChain.add(finalNode);
-                    }
-
-                    // example: Sim Prio [6] #1 <diff -19, +4444> (Lightning Bolt [aa5]: Cast Lightning Bolt -> Balduvian Bears [c49])
-                    // total
-                    logger.info(String.format("Sim Prio [%d] #%d <total score diff %s (from %s to %s)>",
-                            depth,
-                            actionNumber,
-                            printDiffScore(finalScore - startedScore),
-                            printDiffScore(startedScore),
-                            printDiffScore(finalScore)
-                    ));
-
-                    // details
-                    for (int chainIndex = 0; chainIndex < fullChain.size(); chainIndex++) {
-                        SimulationNode2 currentNode = fullChain.get(chainIndex);
-                        SimulationNode2 prevNode;
-                        if (chainIndex == 0) {
-                            prevNode = node;
-                        } else {
-                            prevNode = fullChain.get(chainIndex - 1);
-                        }
-
-                        int currentScore = GameStateEvaluator2.evaluate(this.getId(), currentNode.getGame()).getTotalScore();
-                        int prevScore = GameStateEvaluator2.evaluate(this.getId(), prevNode.getGame()).getTotalScore();
-
-                        if (currentNode.getAbilities() != null) {
-                            // ON PRIORITY
-
-                            // runtime check
-                            if (currentNode.getAbilities().size() != 1) {
-                                throw new IllegalStateException("AI's simulated game must contains only one selected action, but found: " + currentNode.getAbilities());
-                            }
-                            if (!currentNode.getTargets().isEmpty() || !currentNode.getChoices().isEmpty()) {
-                                throw new IllegalStateException("WTF, simulated abilities with targets/choices");
-                            }
-                            logger.info(String.format("Sim Prio [%d] -> next action: [%d]<diff %s> (%s)",
-                                    depth,
-                                    currentNode.getDepth(),
-                                    printDiffScore(currentScore - prevScore),
-                                    getAbilityAndSourceInfo(currentNode.getGame(), currentNode.getAbilities().get(0), true)
-                            ));
-                        } else if (!currentNode.getTargets().isEmpty()) {
-                            // ON TARGETS
-                            String targetsInfo = currentNode.getTargets()
-                                    .stream()
-                                    .map(id -> {
-                                        Player player = game.getPlayer(id);
-                                        if (player != null) {
-                                            return player.getName();
-                                        }
-                                        MageObject object = game.getObject(id);
-                                        if (object != null) {
-                                            return object.getIdName();
-                                        }
-                                        return "unknown";
-                                    })
-                                    .collect(Collectors.joining(", "));
-                            logger.info(String.format("Sim Prio [%d] -> with possible choices: [%d]<diff %s> (%s)",
-                                    depth,
-                                    currentNode.getDepth(),
-                                    printDiffScore(currentScore - prevScore),
-                                    targetsInfo)
-                            );
-                        } else if (!currentNode.getChoices().isEmpty()) {
-                            // ON CHOICES
-                            String choicesInfo = String.join(", ", currentNode.getChoices());
-                            logger.info(String.format("Sim Prio [%d] -> with possible choices (must not see that code): [%d]<diff %s> (%s)",
-                                    depth,
-                                    currentNode.getDepth(),
-                                    printDiffScore(currentScore - prevScore),
-                                    choicesInfo)
-                            );
-                        } else {
-                            logger.info(String.format("Sim Prio [%d] -> with do nothing: [%d]<diff %s>",
-                                    depth,
-                                    currentNode.getDepth(),
-                                    printDiffScore(currentScore - prevScore))
-                            );
-                        }
-                    }
-                }
-
-                if (currentPlayer.getId().equals(playerId)) {
-                    if (finalScore > bestValSubNodes) {
-                        bestValSubNodes = finalScore;
-                    }
-                    // Spending mana to get the same position again is not progress.
-                    if (finalScore > alpha || (finalScore == alpha && action instanceof PassAbility && bestNode != null)) {
-                        alpha = finalScore;
-                        bestNode = newNode;
-                        bestNode.setScore(finalScore);
-                        if (!newNode.getChildren().isEmpty()) {
-                            // TODO: wtf, must review all code to remove shared objects
-                            bestNode.setCombat(newNode.getChildren().get(0).getCombat());
-                        }
-
-                        // keep only best node
-                        if (depth == maxDepth) {
-                            logger.info("Sim Prio [" + depth + "] -* BEST actions chain so far: <final score " + bestNode.getScore() + ">");
-                            node.children.clear();
-                            node.children.add(bestNode);
-                            node.setScore(bestNode.getScore());
-                        }
-                    }
-
-                    // no need to check other actions
-                    if (finalScore == GameStateEvaluator2.WIN_GAME_SCORE) {
-                        logger.debug("Sim Prio -- win - break");
-                        break;
-                    }
-                } else {
-                    if (finalScore < beta) {
-                        beta = finalScore;
-                        bestNode = newNode;
-                        bestNode.setScore(finalScore);
-                        if (!newNode.getChildren().isEmpty()) {
-                            bestNode.setCombat(newNode.getChildren().get(0).getCombat());
-                        }
-                    }
-
-                    // no need to check other actions
-                    if (finalScore == GameStateEvaluator2.LOSE_GAME_SCORE) {
-                        logger.debug("Sim Prio -- lose - break");
-                        break;
-                    }
-                }
-                if (alpha >= beta) {
-                    break;
-                }
-                if (node.getCount() > MAX_SIMULATED_NODES_PER_ERROR) {
-                    throw new IllegalStateException("AI ERROR: too many nodes (possible actions)");
-                }
-                if (node.getCount() > maxNodes) {
-                    logger.debug("Sim Prio -- reached end-state");
-                    break;
+            MadTurnSearch.Result result = search(game, playerId, null);
+            if (result != null && !(result.play instanceof PassAbility)) {
+                Ability play = result.play;
+                String key = game.getState().getValue(true, game) + getManaPool() + result.key();
+                if (actionCache.add(key) && perform(game, this, play.copy())) {
+                    // Retain priority, including the option of responding to our own spell.
+                    return true;
                 }
             }
-        } // end of for (allActions)
-
-        if (depth == maxDepth) {
-            logger.debug("Simulated nodes: " + node.getCount());
-        }
-        if (bestNode != null) {
-            node.children.clear();
-            node.children.add(bestNode);
-            node.setScore(bestNode.getScore());
-            if (logger.isTraceEnabled()
-                    && !bestNode.getAbilities().toString().equals("[Pass]")) {
-                logger.trace(new StringBuilder("Sim Prio [").append(depth).append("] -- Set after (depth=").append(depth).append(")  <").append(bestNode.getScore()).append("> ").append(bestNode.getAbilities().toString()).toString());
-            }
-        }
-
-        if (currentPlayer.getId().equals(playerId)) {
-            return bestValSubNodes;
-        } else {
-            return beta;
+            pass(game);
+            return false;
+        } finally {
+            game.pauseTimer(getTurnControlledBy());
         }
     }
 
-    protected String getAbilityAndSourceInfo(Game game, Ability ability, boolean showTargets) {
-        // ability
-        MageObject sourceObject = ability.getSourceObject(game);
-        String abilityInfo = (sourceObject == null ? "" : sourceObject.getIdName() + ": ") + CardUtil.substring(ability.toString(), 30, "...");
-
-        // modes
-        List<String> modesInfo = new ArrayList<>();
-        String modesInfoStr = "";
-        if (ability.isModal()) {
-            ability.getModes().getSelectedModes().forEach(mode -> {
-                modesInfo.add(String.format("mode: %s", CardUtil.substring(ability.getModes().get(mode).toString(), 20, "...")));
-            });
-            modesInfoStr = "modes " + ability.getModes().getSelectedModes().size() + ": " + String.join(", ", modesInfo);
+    static boolean perform(Game game, Player player, Ability ability) {
+        for (Target target : ability.getTargets()) {
+            for (UUID id : target.getTargets()) {
+                target.updateTarget(id, game);
+                if (!target.isNotTarget()) {
+                    game.addSimultaneousEvent(GameEvent.getEvent(GameEvent.EventType.TARGETED, id, ability, ability.getControllerId()));
+                }
+            }
         }
-
-        // targets
-        String targetsInfo = "";
-        if (showTargets) {
-            List<String> allTargetsInfo = new ArrayList<>();
-            ability.getAllSelectedTargets().forEach(target -> {
-                target.getTargets().forEach(selectedId -> {
-                    String xInfo = "";
-                    if (target instanceof TargetAmount) {
-                        xInfo = "x" + target.getTargetAmount(selectedId) + " ";
-                    }
-
-                    String targetInfo = null;
-                    Player player = game.getPlayer(selectedId);
-                    if (player != null) {
-                        targetInfo = player.getName();
-                    }
-                    if (targetInfo == null) {
-                        MageObject object = game.getObject(selectedId);
-                        if (object != null) {
-                            targetInfo = object.getIdName();
-                        }
-                    }
-                    if (targetInfo == null) {
-                        StackObject stackObject = game.getState().getStack().getStackObject(selectedId);
-                        if (stackObject != null) {
-                            targetInfo = CardUtil.substring(stackObject.toString(), 20, "...");
-                        }
-                    }
-                    if (targetInfo == null) {
-                        targetInfo = "unknown";
-                    }
-                    allTargetsInfo.add(xInfo + targetInfo);
-                });
-            });
-            targetsInfo = String.join(" + ", allTargetsInfo);
-        }
-        return abilityInfo + (targetsInfo.isEmpty() ? "" : " -> " + targetsInfo) + (modesInfoStr.isEmpty() ? "" : " (" + modesInfoStr + ")");
+        return player.activateAbility((ActivatedAbility) ability, game);
     }
 
-    private String printDiffScore(int score) {
-        if (score >= 0) {
-            return "+" + score;
-        } else {
-            return "" + score;
+    @Override
+    public void selectAttackers(Game game, UUID actor) {
+        declare(game, actor, true);
+    }
+
+    @Override
+    public void selectBlockers(Ability source, Game game, UUID actor) {
+        declare(game, actor, false);
+    }
+
+    private void declare(Game game, UUID actor, boolean attack) {
+        MadTurnSearch.Result result = search(game, actor, attack);
+        if (result != null) {
+            MadTurnSearch.apply(game, actor, attack, result.plan);
         }
     }
 
-    /**
-     * Various AI optimizations for actions.
-     *
-     * @param game
-     * @param allActions
-     */
-    protected void optimize(Game game, List<Ability> allActions) {
+    static void optimize(Game game, List<Ability> allActions) {
         for (TreeOptimizer optimizer : optimizers) {
             optimizer.optimize(game, allActions);
         }
-        Collections.sort(allActions, new Comparator<Ability>() {
-            @Override
-            public int compare(Ability ability1, Ability ability2) {
-                String rule1 = ability1.toString();
-                String rule2 = ability2.toString();
-
-                // pass
-                boolean pass1 = rule1.startsWith("Pass");
-                boolean pass2 = rule2.startsWith("Pass");
-                if (pass1 != pass2) {
-                    if (pass1) {
-                        return 1;
-                    } else {
-                        return -1;
-                    }
-                }
-
-                // play
-                boolean play1 = rule1.startsWith("Play");
-                boolean play2 = rule2.startsWith("Play");
-                if (play1 != play2) {
-                    if (play1) {
-                        return -1;
-                    } else {
-                        return 1;
-                    }
-                }
-
-                // cast
-                boolean cast1 = rule1.startsWith("Cast");
-                boolean cast2 = rule2.startsWith("Cast");
-                if (cast1 != cast2) {
-                    if (cast1) {
-                        return -1;
-                    } else {
-                        return 1;
-                    }
-                }
-
-                // default
-                return ability1.getRule().compareTo(ability2.getRule());
-            }
-        });
+        allActions.sort(Comparator.comparingInt(ComputerPlayer6::order).thenComparing(a -> a.getRule()));
     }
 
-    protected boolean allPassed(Game game) {
-        for (Player player : game.getPlayers().values()) {
-            if (!player.isPassed()
-                    && player.isInGame()) {
-                return false;
-            }
+    private static int order(Ability action) {
+        if (action instanceof PassAbility) {
+            return 0;
         }
-        return true;
-    }
-
-    @Override
-    public boolean choose(Outcome outcome, Choice choice, Game game) {
-        // TODO: implement choices simulation?
-        return super.choose(outcome, choice, game);
-    }
-
-    @Override
-    public boolean chooseTarget(Outcome outcome, Cards cards, TargetCard target, Ability source, Game game) {
-        // cast/activate ability uses targets simulation
-        // resolve ability can call choose dialogs and do not use simulation, TODO: implement it here?
-        return super.chooseTarget(outcome, cards, target, source, game);
-    }
-
-    @Override
-    public boolean choose(Outcome outcome, Cards cards, TargetCard target, Ability source, Game game) {
-        // cast/activate ability uses targets simulation
-        // resolve ability can call choose dialogs and do not use simulation, TODO: implement it here?
-        return super.choose(outcome, cards, target, source, game);
-    }
-
-    @Override
-    public void selectAttackers(Game game, UUID attackingPlayerId) {
-        MadTurnSearch.declare(game, attackingPlayerId, true, maxThinkTimeSecs);
-    }
-
-    @Override
-    public void selectBlockers(Ability source, Game game, UUID defendingPlayerId) {
-        MadTurnSearch.declare(game, defendingPlayerId, false, maxThinkTimeSecs);
-    }
-
-    /**
-     * Copies game and replaces all players in copy with simulated players
-     *
-     * @param game
-     * @return a new game object with simulated players
-     */
-    protected Game createSimulation(Game game) {
-        Game sim = game.createSimulationForAI();
-        for (Player oldPlayer : sim.getState().getPlayers().values()) {
-            // replace original player by simulated player and find result (execute/resolve current action)
-            SimulatedPlayer2 simPlayer = new SimulatedPlayer2(oldPlayer, oldPlayer.getId().equals(playerId));
-            sim.getState().getPlayers().put(oldPlayer.getId(), simPlayer);
+        if (action instanceof PlayLandAbility) {
+            return 1;
         }
-        return sim;
+        return action instanceof SpellAbility ? 2 : 3;
     }
-
-    private boolean checkForRepeatedAction(Game sim, SimulationNode2 node, Ability action, UUID playerId) {
-        // pass or casting two times a spell multiple times on hand is ok
-        if (action instanceof PassAbility || action instanceof SpellAbility || action.isManaAbility()) {
-            return false;
-        }
-        int newVal = GameStateEvaluator2.evaluate(playerId, sim).getTotalScore();
-        SimulationNode2 test = node.getParent();
-        while (test != null) {
-            if (test.getPlayerId().equals(playerId)) {
-                if (test.getAbilities() != null && test.getAbilities().size() == 1) {
-                    if (action.toString().equals(test.getAbilities().get(0).toString())) {
-                        if (test.getParent() != null) {
-                            Game prevGame = node.getGame();
-                            if (prevGame != null) {
-                                int oldVal = GameStateEvaluator2.evaluate(playerId, prevGame).getTotalScore();
-                                if (oldVal >= newVal) {
-                                    return true;
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            test = test.getParent();
-        }
-        return false;
-    }
-
-    @Override
-    public void cleanUpOnMatchEnd() {
-        root = null;
-        super.cleanUpOnMatchEnd();
-    }
-
 }

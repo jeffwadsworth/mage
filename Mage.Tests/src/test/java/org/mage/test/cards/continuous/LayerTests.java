@@ -157,6 +157,25 @@ public class LayerTests extends CardTestPlayerBase {
     }
 
     @Test
+    public void testHumilityRemovedBeforeItStarts() {
+        // Both effects remove each other in layer 6. Dress Down is older,
+        // so Humility never starts, even though it also has a layer 7 part.
+        addCard(Zone.BATTLEFIELD, playerA, "Opalescence");
+        addCard(Zone.BATTLEFIELD, playerA, "Dress Down");
+        addCard(Zone.BATTLEFIELD, playerA, "Plains", 4);
+        addCard(Zone.BATTLEFIELD, playerB, "Serra Angel");
+        addCard(Zone.HAND, playerA, "Humility");
+        castSpell(1, PhaseStep.PRECOMBAT_MAIN, playerA, "Humility");
+        setStopAt(1, PhaseStep.POSTCOMBAT_MAIN);
+        execute();
+
+        assertPowerToughness(playerA, "Humility", 4, 4);
+        assertPowerToughness(playerA, "Dress Down", 2, 2);
+        assertPowerToughness(playerB, "Serra Angel", 4, 4);
+        assertAbility(playerB, "Serra Angel", FlyingAbility.getInstance(), false);
+    }
+
+    @Test
     public void testRemovedAbilityCannotStartInLayerSeven() {
         addCard(Zone.BATTLEFIELD, playerA, "Opalescence");
         addCard(Zone.BATTLEFIELD, playerA, "Glorious Anthem");

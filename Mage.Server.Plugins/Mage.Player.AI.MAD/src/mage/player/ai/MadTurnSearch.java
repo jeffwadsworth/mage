@@ -3,6 +3,15 @@ package mage.player.ai;
 import mage.abilities.Ability;
 import mage.abilities.ActivatedAbility;
 import mage.abilities.StaticAbility;
+import mage.abilities.ActivatedAbilityImpl;
+import mage.abilities.effects.ContinuousEffect;
+import mage.abilities.effects.Effect;
+import mage.abilities.effects.common.continuous.BoostSourceEffect;
+import mage.abilities.effects.common.continuous.BoostTargetEffect;
+import mage.constants.Duration;
+import mage.constants.TimingRule;
+import mage.constants.Zone;
+import mage.cards.Card;
 import mage.abilities.common.PassAbility;
 import mage.constants.PhaseStep;
 import mage.abilities.effects.RestrictionEffect;
@@ -35,17 +44,38 @@ final class MadTurnSearch {
     private Integer rootPass;
     private final Set<String> path = new HashSet<>();
     private volatile Result published;
-    // State summaries omit some card-specific history. Cache ordering hints
-    // only, never reuse scores or abilities from another game instance.
+    // Scores from other windows are estimates only. Never execute cached
+    // actions or treat a summary match as proof that two states are equal.
+    private final Map<String, Integer> estimates = new LinkedHashMap<>();
+    private final Map<String, Integer> completed = new LinkedHashMap<>();
+    private boolean race;
+    private int scoreHits;
+
+    int scoreHits() {
+        return scoreHits;
+    }
     private final Map<String, String> preferred;
     private boolean checkDefense;
     private boolean preview;
     private boolean counterattack;
     private boolean combatFinished;
 
+    void loadScores(Map<String, Integer> history) {
+        estimates.putAll(history);
+    }
+
+    void saveScores(Map<String, Integer> history) {
+        for (Map.Entry<String, Integer> entry : completed.entrySet()) {
+            history.remove(entry.getKey());
+            history.put(entry.getKey(), entry.getValue());
+        }
+        while (history.size() > 128) {
+            history.remove(history.keySet().iterator().next());
+        }
+    }
+
     void saveHints(Map<String, String> hints) {
-        // Keep recent principal moves only. Never copy a simulated ability,
-        // a minimax value, or a reference to the game into the next search.
+        // Only keep move identifiers, never a reference to the simulated game.
         hints.clear();
         int skip = preferred.size() - 128;
         for (Map.Entry<String, String> entry : preferred.entrySet()) {
@@ -78,6 +108,10 @@ final class MadTurnSearch {
             if (play == null) {
                 return plan.toString();
             }
+            // Each synthetic pass has a fresh mode UUID.
+            if (play instanceof PassAbility) {
+                return "pass";
+            }
             StringBuilder key = new StringBuilder().append(play.getSourceId()).append('/').append(play)
                     .append(play.getModes().getSelectedModes()).append(play.getManaCostsToPay());
             for (Target target : play.getTargets()) {
@@ -109,6 +143,9 @@ final class MadTurnSearch {
         Game game = prepare(initial);
         checkDefense = Boolean.TRUE.equals(attack) && game.getPlayers().size() == 2
                 && perspective.equals(game.getActivePlayerId());
+        race = checkDefense && crowded(game) && game.getPlayers().values().stream().allMatch(p ->
+                game.getBattlefield().getAllActivePermanents(p.getId()).stream()
+                        .filter(c -> c.isCreature(game) && c.getPower().getValue() > 0).limit(3).count() == 3);
         List<Ability> plays = attack == null ? options(game, perspective) : null;
         if (plays != null && plays.size() == 1 && plays.get(0) instanceof PassAbility) {
             return;
@@ -148,7 +185,7 @@ final class MadTurnSearch {
     }
 
     void priority(Game game, UUID actor) {
-        if (counterattack && (game.getTurnStepType() == PhaseStep.POSTCOMBAT_MAIN
+        if (counterattack && !race && (game.getTurnStepType() == PhaseStep.POSTCOMBAT_MAIN
                 || game.getTurnStepType() == PhaseStep.END_TURN)) {
             combatFinished = true;
             game.pause();
@@ -197,7 +234,7 @@ final class MadTurnSearch {
         if (game.isPaused() && !combatFinished) {
             return null;
         }
-        if (counterattack && !game.checkIfGameIsOver()) {
+        if (counterattack && !race && !game.checkIfGameIsOver()) {
             return 0; // any surviving defense refutes forced lethal
         }
         int score = evaluate(game, perspective);
@@ -210,8 +247,9 @@ final class MadTurnSearch {
             return score;
         }
 
-        // Keep the current-turn evaluation unless the opponent can force
-        // a terminal result. Do not reward simulated draws or hidden cards.
+        // In a standoff, compare trades and pressure after the opponent's
+        // whole reply, including end-step effects. Outside standoffs a
+        // survival test is sufficient. Neither player casts future draws.
         Game reply = copy(game);
         if (reply.getState().getTurnMods().useNextExtraTurn() != null) {
             return score;
@@ -237,15 +275,22 @@ final class MadTurnSearch {
             Integer value;
             if (pending != null) {
                 Result result = choose(reply, pending, 0, GameStateEvaluator2.LOSE_GAME_SCORE,
-                        GameStateEvaluator2.LOSE_GAME_SCORE + 1, false);
+                        race ? GameStateEvaluator2.WIN_GAME_SCORE : GameStateEvaluator2.LOSE_GAME_SCORE + 1, false);
                 value = result == null ? null : result.value;
             } else {
                 value = scoreLeaf(reply);
             }
-            // The narrow window proves only a loss. A cutoff on survival
-            // does not prove a win for the player considering the attack.
-            if (value != null && value == GameStateEvaluator2.LOSE_GAME_SCORE) {
+            // Only the full window distinguishes surviving lines.
+            if (value == null) {
+                return score;
+            }
+            if (value == GameStateEvaluator2.LOSE_GAME_SCORE) {
                 return value;
+            }
+            if (race) {
+                // Discount the less certain second turn. A projected win
+                // should never outrank winning right now.
+                return score + (value - score) / 2;
             }
             return score;
         } finally {
@@ -268,6 +313,44 @@ final class MadTurnSearch {
     }
 
     private Result choose(Game game, Decision decision, int depth, int alpha, int beta, boolean root) {
+        if (decision.plays == null || counterattack || depth == 0 || !decision.actor.equals(perspective)) {
+            return expand(game, decision, depth, alpha, beta, root);
+        }
+        // A simulated continuation can become a later live priority window.
+        // Include the freshly generated choices, modes, targets and mana.
+        StringBuilder signature = new StringBuilder(position(game, decision)).append('/').append(depth);
+        for (Ability play : decision.plays) {
+            signature.append('|').append(new Result(play, null, 0).key());
+        }
+        String key = signature.toString();
+        Integer estimate = estimates.get(key);
+        Result result = null;
+        if (estimate != null && estimate > alpha && estimate < beta) {
+            scoreHits++;
+            // Aspiration search. Failures are bounds, never decisions. Restore
+            // the pass comparison before retrying with the original window.
+            int low = Math.max(alpha, estimate - 150);
+            int high = Math.min(beta, estimate + 150);
+            Integer savedPass = rootPass;
+            result = expand(game, decision, depth, low, high, root);
+            if (interrupted) {
+                return null;
+            }
+            if (result == null || result.value <= low || result.value >= high) {
+                rootPass = savedPass;
+                result = null;
+            }
+        }
+        if (result == null) {
+            result = expand(game, decision, depth, alpha, beta, root);
+        }
+        if (result != null && !interrupted && result.value > alpha && result.value < beta) {
+            completed.put(key, result.value);
+        }
+        return result;
+    }
+
+    private Result expand(Game game, Decision decision, int depth, int alpha, int beta, boolean root) {
         if (exhausted()) {
             interrupted = true;
             return null;
@@ -341,6 +424,12 @@ final class MadTurnSearch {
             if (value == null || interrupted) {
                 continue;
             }
+            if (root && move.play != null && Math.abs(value) < GameStateEvaluator2.WIN_GAME_SCORE
+                    && prematurePump(game, move.play)) {
+                // Spending an instant before seeing blocks exposes it to
+                // removal. Require more than three points of chip damage.
+                value -= 1600;
+            }
             boolean winning = value == (maximize ? GameStateEvaluator2.WIN_GAME_SCORE : GameStateEvaluator2.LOSE_GAME_SCORE);
             if (root && move.play instanceof PassAbility) {
                 rootPass = value;
@@ -379,6 +468,32 @@ final class MadTurnSearch {
         return best;
     }
 
+    static boolean prematurePump(Game game, Ability play) {
+        if (!game.getStack().isEmpty() || !(play instanceof ActivatedAbilityImpl)
+                || ((ActivatedAbilityImpl) play).getTiming() != TimingRule.INSTANT
+                || play.getEffects().isEmpty()) {
+            return false;
+        }
+        switch (game.getTurnStepType()) {
+            case UPKEEP:
+            case DRAW:
+            case PRECOMBAT_MAIN:
+            case BEGIN_COMBAT:
+            case DECLARE_ATTACKERS:
+                break;
+            default:
+                return false;
+        }
+        for (Effect effect : play.getEffects()) {
+            if (!(effect instanceof BoostSourceEffect || effect instanceof BoostTargetEffect)
+                    || ((ContinuousEffect) effect).getDuration() != Duration.EndOfTurn
+                    || !effect.getOutcome().isGood()) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     private static int evaluate(Game game, UUID player) {
         int score = GameStateEvaluator2.evaluate(player, game, false).getTotalScore();
         if (game.checkIfGameIsOver()) {
@@ -388,10 +503,28 @@ final class MadTurnSearch {
         // the evaluator's steep survival curve takes precedence.
         for (Player current : game.getPlayers().values()) {
             int reserve = Math.max(0, Math.min(20, current.getLife()) - 10);
-            int adjustment = -100 * reserve;
+            // Preserve future options. Only look at our own cards. Count
+            // available sources, not floating mana that expires at cleanup.
+            int cards = current.getHand().size();
+            // The first two cards restore options. With a stocked hand,
+            // the marginal value drops, especially for life-paid draws.
+            int adjustment = -100 * reserve + 45 * cards + 60 * Math.min(2, cards);
+            int available = 0;
             for (Permanent permanent : game.getBattlefield().getAllActivePermanents(current.getId())) {
                 if (permanent.isTapped()) {
                     adjustment += permanent.isCreature(game) ? -80 : ArtificialScoringSystem.getTappedScore(game, permanent);
+                } else if (available < 3 && (!permanent.isCreature(game) || !permanent.hasSummoningSickness())
+                        && !permanent.getAbilities(game).getActivatedManaAbilities(Zone.BATTLEFIELD).isEmpty()) {
+                    available++;
+                }
+            }
+            adjustment += 6 * available;
+            if (current.getId().equals(player)) {
+                for (Card card : current.getHand().getCards(game)) {
+                    if (card.isInstant(game) && card.getManaCost().manaValue() <= available) {
+                        adjustment += 10;
+                        break;
+                    }
                 }
             }
             score += current.getId().equals(player) ? adjustment : -adjustment;

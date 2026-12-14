@@ -39,6 +39,7 @@ public class ComputerPlayer6 extends ComputerPlayer {
         final int turn;
         long remaining;
         final Map<String, String> hints = new LinkedHashMap<>();
+        final Map<String, Integer> scores = new LinkedHashMap<>();
 
         TurnBudget(UUID gameId, int turn, int seconds) {
             this.gameId = gameId;
@@ -94,6 +95,7 @@ public class ComputerPlayer6 extends ComputerPlayer {
             return null;
         }
         MadTurnSearch search = new MadTurnSearch(actor, 768, start + slice, attack != null, budget.hints);
+        search.loadScores(budget.scores);
         // Never let a timed-out worker retain or modify the live match.
         Game initial = game.createSimulationForAI();
         initial.setGameOptions(game.getOptions().copy());
@@ -103,6 +105,7 @@ public class ComputerPlayer6 extends ComputerPlayer {
             long limit = Math.min(budget.remaining, slice + TimeUnit.MILLISECONDS.toNanos(150));
             task.get(Math.max(1L, limit - (System.nanoTime() - start)), TimeUnit.NANOSECONDS);
             search.saveHints(budget.hints);
+            search.saveScores(budget.scores);
         } catch (TimeoutException e) {
             task.cancel(true);
         } catch (InterruptedException e) {

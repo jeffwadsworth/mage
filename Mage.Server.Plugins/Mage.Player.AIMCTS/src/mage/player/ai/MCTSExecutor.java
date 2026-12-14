@@ -1,75 +1,192 @@
-
 package mage.player.ai;
 
-import java.util.UUID;
-import java.util.concurrent.Callable;
+import mage.cards.Card;
+import mage.constants.Zone;
 import mage.game.Game;
+import mage.game.permanent.Permanent;
+import mage.player.ai.MCTSPlayer.NextAction;
+import mage.players.Player;
+import mage.util.RandomUtil;
+
+import java.util.ArrayList;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.TimeUnit;
 
 /**
- *
- * @author BetaSteward_at_googlemail.com
+ * One bounded open-loop search per live decision. A playout runs on the
+ * calling thread, so no cancelled tasks can mutate a tree after selection.
  */
-public class MCTSExecutor implements Callable<Boolean> {
+final class MCTSExecutor {
+    private static final int MAX_DECISIONS = 64;
+    private final UUID actor;
+    private final int iterations;
+    private final long budget;
+    private final MCTSNode root = new MCTSNode(null);
+    private MCTSNode cursor;
+    private long start;
+    private int decisions;
+    private int firstTurn;
+    private boolean rollout;
 
-    protected transient MCTSNode root;
-    protected int thinkTime;
-    protected UUID playerId;
-    protected int simCount;
-
-    public MCTSExecutor(Game sim, UUID playerId, int thinkTime) {
-        this.playerId = playerId;
-        this.thinkTime = thinkTime;
-        root = new MCTSNode(playerId, sim);
+    MCTSExecutor(UUID actor, int skill) {
+        this.actor = actor;
+        iterations = 8 + 6 * skill;
+        budget = TimeUnit.MILLISECONDS.toNanos(300L + 200L * skill);
     }
 
-    @Override
-    public Boolean call() {
-        simCount = 0;
-        MCTSNode current;
+    private boolean expired() {
+        return Thread.currentThread().isInterrupted() || System.nanoTime() - start >= budget;
+    }
 
-
-        while (true) {
-            current = root;
-
-            // Selection
-            while (!current.isLeaf()) {
-                current = current.select(this.playerId);
+    MCTSNodeNextAction search(Game live, NextAction decision) {
+        start = System.nanoTime();
+        firstTurn = live.getTurnNum();
+        Game initial = sample(live);
+        MCTSPlayer player = (MCTSPlayer) initial.getPlayer(actor);
+        List<MCTSNodeNextAction> moves = MCTSNextActionFactory.choices(decision, player, initial);
+        if (moves.size() <= 1) {
+            return moves.isEmpty() ? null : moves.get(0);
+        }
+        for (int i = 0; i < iterations && !moves.isEmpty() && !expired(); i++) {
+            Game sim = i == 0 ? initial : sample(live);
+            MCTSNodeNextAction move = root.select(moves, true);
+            cursor = root.child(move.key);
+            rollout = cursor.visits() == 0;
+            decisions = 0;
+            Player current = sim.getPlayer(actor);
+            if (!move.apply(current, sim)) {
+                moves.remove(move);
+                continue;
             }
+            if (decision == NextAction.SELECT_BLOCKERS
+                    && (!sim.getCombat().checkBlockRestrictions(current, sim)
+                    || !sim.getCombat().checkBlockRequirementsAfter(current, current, sim)
+                    || !sim.getCombat().checkBlockRestrictionsAfter(current, current, sim))) {
+                moves.remove(move);
+                continue;
+            }
+            // The live callback is already inside the step. Resume after the
+            // declaration instead of running the beginning of combat twice.
+            sim.pause();
+            sim.resume();
+            cursor.backpropagate(evaluate(sim));
+        }
+        MCTSNodeNextAction selected = root.best(moves);
+        if (live instanceof AiAnalysis && selected != null) {
+            MCTSNodeNextAction choice = selected;
+            List<String> rows = new ArrayList<>();
+            while (selected != null && rows.size() < 5) {
+                MCTSNode node = root.child(selected.key);
+                rows.add(String.format(java.util.Locale.ROOT, "%.3f mean / %d visits   %s",
+                        node.mean(), node.visits(), selected.describe(live)));
+                moves.remove(selected);
+                selected = root.best(moves);
+            }
+            ((AiAnalysis) live).evaluated(rows);
+            return choice;
+        }
+        return selected;
+    }
 
-            int result;
-            if (!current.isTerminal()) {
-                // Expansion
-                current.expand();
+    private Game sample(Game live) {
+        Game sim = live.createSimulationForAI();
+        sim.setGameOptions(live.getOptions().copy());
+        sim.getOptions().stopOnTurn = null;
+        for (Player original : new ArrayList<>(sim.getPlayers().values())) {
+            SimulatedPlayerMCTS player = new SimulatedPlayerMCTS(original, true);
+            player.setSearch(this);
+            sim.getState().getPlayers().put(player.getId(), player);
+            // A determinization lasts the whole playout. Never re-deal a hand
+            // at a descendant or consult another player's actual library order.
+            randomizeHiddenCards(player, sim);
+        }
+        return sim;
+    }
 
-                // only run simulations for nodes that have siblings
-                if (current.getNumChildren() > 1) {
-                    // Simulation
-                    current = current.select(this.playerId);
-                    result = current.simulate(this.playerId);
-                    simCount++;
+    private void randomizeHiddenCards(Player player, Game sim) {
+        Card top = player.isTopCardRevealed() && player.getLibrary().hasCards()
+                ? player.getLibrary().removeFromTop(sim) : null;
+        Set<Card> hidden = new LinkedHashSet<>();
+        if (!actor.equals(player.getId())) {
+            for (Card card : player.getHand().getCards(sim)) {
+                if (sim.getState().getRevealed().getCard(card.getId(), sim) == null) {
+                    hidden.add(card);
                 }
-                else {
-                    current = current.select(this.playerId);
-                    result = 0;
-                }
             }
-            else {
-                result = current.isWinner(this.playerId)?1:-1;
-            }
-            // Backpropagation
-            current.backpropagate(result);
+        }
+        for (Card card : hidden) {
+            player.getHand().remove(card.getId());
+        }
+        player.getLibrary().addAll(hidden, sim);
+        player.getLibrary().shuffle();
+        for (int i = 0; i < hidden.size(); i++) {
+            Card card = player.getLibrary().drawFromTop(sim);
+            card.setZone(Zone.HAND, sim);
+            player.getHand().add(card);
+        }
+        if (top != null) {
+            player.getLibrary().putOnTop(top, sim);
         }
     }
 
-    public MCTSNode getRoot() {
-        return root;
+    boolean decide(MCTSPlayer player, Game sim, NextAction decision) {
+        if (expired() || ++decisions > MAX_DECISIONS || sim.getTurnNum() > firstTurn) {
+            sim.pause();
+            return false;
+        }
+        List<MCTSNodeNextAction> moves = MCTSNextActionFactory.choices(decision, player, sim);
+        if (moves.isEmpty()) {
+            sim.pause();
+            return false;
+        }
+        MCTSNodeNextAction move;
+        if (moves.size() == 1) {
+            move = moves.get(0);
+        } else if (rollout) {
+            move = moves.get(RandomUtil.nextInt(moves.size()));
+        } else {
+            move = cursor.select(moves, actor.equals(player.getId()));
+            cursor = cursor.child(move.key);
+            rollout = cursor.visits() == 0;
+        }
+        if (!move.apply(player, sim)) {
+            if (decision == NextAction.PRIORITY) {
+                player.pass(sim);
+            }
+            return false;
+        }
+        return !move.isPass();
     }
 
-    public void clear() {
-        root = null;
+    private double evaluate(Game sim) {
+        Player me = sim.getPlayer(actor);
+        if (me.hasWon()) {
+            return 1;
+        }
+        if (sim.checkIfGameIsOver()) {
+            return sim.getPlayers().values().stream().anyMatch(Player::hasWon) ? 0 : 0.5;
+        }
+        if (me.hasLost() || me.hasLeft()) {
+            return 0;
+        }
+        double rival = sim.getOpponents(actor).stream().map(sim::getPlayer)
+                .mapToDouble(p -> position(p, sim)).average().orElse(0);
+        // Keep heuristic values strictly inside the terminal win/loss range.
+        return 0.5 + 0.45 * Math.tanh((position(me, sim) - rival) / 12.0);
     }
 
-    public int getSimCount() {
-        return simCount;
+    private static double position(Player player, Game game) {
+        double score = player.getLife() + 0.75 * player.getHand().size();
+        for (Permanent permanent : game.getBattlefield().getAllActivePermanents(player.getId())) {
+            if (permanent.isCreature(game)) {
+                score += 1 + 0.6 * permanent.getPower().getValue() + 0.4 * permanent.getToughness().getValue();
+            } else {
+                score += permanent.isLand(game) ? 1.5 : 1 + 0.5 * permanent.getManaValue();
+            }
+        }
+        return score;
     }
 }

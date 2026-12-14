@@ -1,6 +1,16 @@
 package mage.client;
 
+import mage.abilities.common.PassAbility;
+import mage.constants.RangeOfInfluence;
 import mage.player.ai.AiAnalysis;
+import mage.player.ai.ComputerPlayer7;
+import mage.players.Player;
+
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.List;
+import java.util.UUID;
 import org.junit.Test;
 
 import javax.swing.SwingUtilities;
@@ -84,6 +94,86 @@ public class ExhibitionDialogTest {
             assertEquals(0, panel.history.getModel().getSize());
             panel.stop.doClick(0);
         });
+    }
+
+    @Test
+    public void replayAndBackDoNotAdvanceLiveGame() throws Exception {
+        prepare();
+        FutureTask<Void> first = emit(duel, "Before");
+        awaitRows(1);
+        SwingUtilities.invokeAndWait(() -> panel.step.doClick(0));
+        first.get(5, TimeUnit.SECONDS);
+        FutureTask<Void> second = emit(duel, "After");
+        awaitRows(2);
+        SwingUtilities.invokeAndWait(() -> {
+            panel.back.doClick(0);
+            assertEquals("Before", panel.history.getSelectedValue().title);
+            assertFalse(panel.back.isEnabled());
+            panel.latest.doClick(0);
+            assertEquals("After", panel.history.getSelectedValue().title);
+            panel.replay.doClick(0);
+            assertEquals(0, panel.history.getSelectedIndex());
+            panel.replayNext();
+            assertEquals(1, panel.history.getSelectedIndex());
+            assertFalse(second.isDone());
+            panel.stop.doClick(0);
+            panel.replay.doClick(0);
+            assertEquals(0, panel.history.getSelectedIndex());
+            panel.step.doClick(0);
+            assertEquals("After", panel.history.getSelectedValue().title);
+        });
+        second.get(5, TimeUnit.SECONDS);
+    }
+
+    @Test
+    public void candidatePreviewUsesDetachedFullIdsAndRestoresPosition() throws Exception {
+        prepare();
+        UUID creature = UUID.fromString("abc00000-0000-0000-0000-000000000001");
+        UUID attacker = UUID.fromString("abc00000-0000-0000-0000-000000000002");
+        List<UUID> targets = new ArrayList<>(Collections.singletonList(attacker));
+        ExhibitionPosition.Preview candidate = new ExhibitionPosition.Preview(
+                Collections.singletonMap(creature, targets));
+        targets.clear();
+        assertEquals(creature, candidate.links.get(0).from);
+        assertEquals(attacker, candidate.links.get(0).to);
+        ExhibitionPosition before = position();
+        ExhibitionPosition after = position();
+        FutureTask<Void> worker = new FutureTask<>(() -> {
+            duel.emit(new ExhibitionDuel.Frame("Block", new String[]{"A", "B"}, "", "Pass\nBlock", "", false,
+                    before, after, Arrays.asList(new ExhibitionPosition.Preview(Collections.emptyMap()), candidate)));
+            return null;
+        });
+        ExhibitionDialog.GAME_THREADS.newThread(worker).start();
+        awaitRows(1);
+        SwingUtilities.invokeAndWait(() -> {
+            assertSame(after, panel.board.position);
+            panel.preview(1);
+            assertSame(before, panel.board.position);
+            assertSame(candidate, panel.board.currentPreview());
+            panel.preview(0);
+            assertTrue(panel.board.currentPreview().links.isEmpty());
+            panel.preview(-1);
+            assertSame(after, panel.board.position);
+            assertNull(panel.board.currentPreview());
+            assertFalse(worker.isDone());
+            panel.stop.doClick(0);
+        });
+        worker.get(5, TimeUnit.SECONDS);
+    }
+
+    private ExhibitionPosition position() {
+        Player a = new ComputerPlayer7("A", RangeOfInfluence.ALL, 1);
+        Player b = new ComputerPlayer7("B", RangeOfInfluence.ALL, 1);
+        return new ExhibitionPosition(duel, new Player[]{a, b});
+    }
+
+    @Test
+    public void passAndCombatKeepOnePreviewPerRank() {
+        ExhibitionDuel game = new ExhibitionDuel(frame -> fail("Simulation leaked to history"));
+        assertEquals("Pass priority", AiAnalysis.describe(game, new PassAbility()));
+        assertEquals("No attacks", AiAnalysis.describe(game, Collections.emptyMap(), true));
+        assertEquals("No blocks", AiAnalysis.describe(game, Collections.emptyMap(), false));
+        assertEquals(3, game.candidateCount());
     }
 
     @Test

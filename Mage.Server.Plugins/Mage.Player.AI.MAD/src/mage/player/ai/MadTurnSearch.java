@@ -44,6 +44,31 @@ final class MadTurnSearch {
     private Integer rootPass;
     private final Set<String> path = new HashSet<>();
     private volatile Result published;
+    private List<Result> ranking;
+
+    void enableAnalysis() {
+        ranking = new ArrayList<>();
+    }
+
+    private void publish(Result best) {
+        if (ranking != null) {
+            List<Result> sorted = new ArrayList<>(ranking);
+            sorted.sort(Comparator.comparingInt((Result r) -> r.value).reversed());
+            List<Result> top = new ArrayList<>();
+            for (Result candidate : sorted) {
+                if (candidate.play != best.play || candidate.plan != best.plan) {
+                    top.add(candidate);
+                    if (top.size() == 4) {
+                        break;
+                    }
+                }
+            }
+            // Publish a fresh snapshot. A timeout may leave the worker running.
+            best = new Result(best.play, best.plan, best.value);
+            best.alternatives = top;
+        }
+        published = best;
+    }
     // Scores from other windows are estimates only. Never execute cached
     // actions or treat a summary match as proof that two states are equal.
     private final Map<String, Integer> estimates = new LinkedHashMap<>();
@@ -97,6 +122,7 @@ final class MadTurnSearch {
         final Ability play;
         final Map<UUID, List<UUID>> plan;
         final int value;
+        List<Result> alternatives = Collections.emptyList();
 
         Result(Ability play, Map<UUID, List<UUID>> plan, int value) {
             this.play = play;
@@ -160,11 +186,14 @@ final class MadTurnSearch {
             // lines before expanding the lists. Keep its result on timeout.
             preview = attack != null && depth == 0 && crowded(game);
             deeper = preview;
+            if (ranking != null) {
+                ranking.clear();
+            }
             Result result = choose(game, root, depth, Integer.MIN_VALUE, Integer.MAX_VALUE, true);
             if (interrupted || result == null) {
                 break;
             }
-            published = result;
+            publish(result);
             completedDepth = true;
             if (!deeper) {
                 break;
@@ -444,12 +473,15 @@ final class MadTurnSearch {
                     && move.play != null && best != null && best.play instanceof PassAbility
                     && ((previousPass != null && value > previousPass)
                     || (published != null && published.value <= value && move.key().equals(published.key())));
+            if (root && ranking != null) {
+                ranking.add(new Result(move.play, move.plan, value));
+            }
             if (best == null || (maximize ? value > best.value : value < best.value)
                     || (value == best.value && (provenPlay || move.play instanceof PassAbility))) {
                 best = new Result(move.play, move.plan, value);
-                if (root && !completedDepth) {
-                    published = best;
-                }
+            }
+            if (root && !completedDepth) {
+                publish(best);
             }
             if (maximize) {
                 alpha = Math.max(alpha, value);

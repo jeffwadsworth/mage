@@ -95,6 +95,9 @@ public class ComputerPlayer6 extends ComputerPlayer {
             return null;
         }
         MadTurnSearch search = new MadTurnSearch(actor, 768, start + slice, attack != null, budget.hints);
+        if (game instanceof AiAnalysis) {
+            search.enableAnalysis();
+        }
         search.loadScores(budget.scores);
         // Never let a timed-out worker retain or modify the live match.
         Game initial = game.createSimulationForAI();
@@ -119,7 +122,22 @@ public class ComputerPlayer6 extends ComputerPlayer {
         } finally {
             budget.spend(System.nanoTime() - start);
         }
-        return search.best();
+        MadTurnSearch.Result best = search.best();
+        if (best != null && game instanceof AiAnalysis) {
+            List<String> rows = new ArrayList<>();
+            rows.add(describe(game, best, attack));
+            for (MadTurnSearch.Result move : best.alternatives) {
+                rows.add(describe(game, move, attack));
+            }
+            ((AiAnalysis) game).evaluated(rows);
+        }
+        return best;
+    }
+
+    private String describe(Game game, MadTurnSearch.Result move, Boolean attack) {
+        return move.value + " pts   " + (move.play == null
+                ? AiAnalysis.describe(game, move.plan, Boolean.TRUE.equals(attack))
+                : AiAnalysis.describe(game, move.play));
     }
 
     @Override

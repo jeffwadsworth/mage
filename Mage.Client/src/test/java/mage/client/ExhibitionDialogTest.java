@@ -8,6 +8,14 @@ import mage.constants.Rarity;
 import mage.constants.RangeOfInfluence;
 import mage.player.ai.AiAnalysis;
 import mage.player.ai.ComputerPlayer7;
+import mage.player.ai.StrategicPlan;
+import mage.abilities.common.SimpleActivatedAbility;
+import mage.abilities.effects.common.ReturnFromGraveyardToBattlefieldTargetEffect;
+import mage.abilities.costs.mana.GenericManaCost;
+import mage.target.common.TargetCardInYourGraveyard;
+import mage.target.common.TargetCardInLibrary;
+import mage.constants.Outcome;
+import mage.MageItem;
 import mage.players.Player;
 
 import java.util.ArrayList;
@@ -163,6 +171,60 @@ public class ExhibitionDialogTest {
             panel.stop.doClick(0);
         });
         worker.get(5, TimeUnit.SECONDS);
+    }
+
+    @Test
+    public void strategyValuesOnlyCompatibleResourcesAndSurvivesCopies() {
+        duel = new ExhibitionDuel(frame -> fail());
+        ComputerPlayer7 player = new ComputerPlayer7("A", RangeOfInfluence.ALL, 1);
+        StrategicPlan plan = new StrategicPlan(3, 8, 10, 4, true, true);
+        player.setStrategy(plan);
+        assertSame(plan, player.copy().getStrategy());
+        Card resource = swamp(player);
+        player.getGraveyard().add(resource);
+        Card provider = swamp(player);
+        player.getHand().add(provider);
+        int before = plan.potential(duel, player);
+        SimpleActivatedAbility ability = new SimpleActivatedAbility(
+                new ReturnFromGraveyardToBattlefieldTargetEffect(), new GenericManaCost(1));
+        ability.addTarget(new TargetCardInYourGraveyard(mage.filter.StaticFilters.FILTER_CARD_CREATURE));
+        provider.addAbility(ability);
+        assertEquals(before, plan.potential(duel, player));
+        SimpleActivatedAbility compatible = new SimpleActivatedAbility(
+                new ReturnFromGraveyardToBattlefieldTargetEffect(), new GenericManaCost(1));
+        compatible.addTarget(new TargetCardInYourGraveyard());
+        provider.addAbility(compatible);
+        assertTrue(plan.potential(duel, player) > before);
+        player.getHand().clear();
+        assertEquals(before, plan.potential(duel, player));
+        assertEquals(0, new StrategicPlan(2, 8, 10, 4, false, true).potential(duel, player));
+    }
+
+    @Test
+    public void librarySearchAvoidsExchangingForAnIdenticalCopy() {
+        duel = new ExhibitionDuel(frame -> fail());
+        ComputerPlayer7 player = new ComputerPlayer7("A", RangeOfInfluence.ALL, 1);
+        StrategicPlan plan = new StrategicPlan(2, 8, 10, 4, true, true);
+        Card same = swamp(player);
+        Card different = new mage.cards.basiclands.Forest(player.getId(),
+                new CardSetInfo("Forest", "M10", "246", Rarity.LAND));
+        duel.loadCards(Collections.singleton(different), player.getId());
+        List<MageItem> choices = new ArrayList<>(Arrays.asList(same, different));
+        plan.prioritize(duel, player, new TargetCardInLibrary(), Outcome.Benefit, choices, null, same.getName());
+        assertSame(different, choices.get(0));
+        assertEquals(2, choices.size());
+        assertNull(mage.util.CardUtil.getCardNameForSameNameSearch(null));
+    }
+
+    @Test
+    public void planningLimitsArePerSeatAndBounded() {
+        StrategicPlan plan = new StrategicPlan(100, 100, 100, -1, true, false);
+        assertEquals(3, plan.turns);
+        assertEquals(12, plan.actions);
+        assertEquals(20, plan.candidates);
+        assertEquals(1, plan.seconds);
+        assertSame(plan, new ExhibitionDuel.Seat(false, 3, "Test", plan).strategy);
+        assertNull(new ExhibitionDuel.Seat(true, 3, "Test").strategy);
     }
 
     private Card swamp(Player player) {

@@ -258,4 +258,18 @@ public class MadTurnSearchTest extends CardTestPlayerBaseWithAIHelps {
         assertPermanentCount(playerA, "Balduvian Bears", 8);
         assertPermanentCount(playerB, "Wall of Stone", 4);
     }
+
+    @Test
+    public void accountForNonlethalReturnDamageOnCrowdedBoard() {
+        // A twelve-point reply is survivable, but costs nearly all our life.
+        setLife(playerA, 13);
+        addCard(Zone.BATTLEFIELD, playerA, "Raging Goblin", 3);
+        addCard(Zone.BATTLEFIELD, playerB, "Rumbling Baloth", 3, true);
+        aiPlayStep(1, PhaseStep.DECLARE_ATTACKERS, playerA);
+        setStopAt(1, PhaseStep.POSTCOMBAT_MAIN);
+        execute();
+        org.junit.Assert.assertTrue(playerB.getLife() > 17);
+        assertLife(playerA, 13);
+        assertTappedCount("Rumbling Baloth", true, 3);
+    }
 }

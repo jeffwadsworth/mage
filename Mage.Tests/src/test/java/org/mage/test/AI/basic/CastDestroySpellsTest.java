@@ -25,11 +25,9 @@ public class CastDestroySpellsTest extends CardTestPlayerBaseAI {
         addCard(Zone.BATTLEFIELD, playerA, "Fetid Heath", 1);
         addCard(Zone.BATTLEFIELD, playerA, "Plains", 1);
 
-        // Cycling abilities you activate cost you up to {2} less to activate.
+        // Let the full AI choose both the mode and its timing.
         addCard(Zone.BATTLEFIELD, playerB, "Silvercoat Lion");
 
-        castSpell(1, PhaseStep.PRECOMBAT_MAIN, playerA, "Orzhov Charm", "Silvercoat Lion");
-        setModeChoice(playerA, "2");
         setStopAt(1, PhaseStep.BEGIN_COMBAT);
         execute();
 

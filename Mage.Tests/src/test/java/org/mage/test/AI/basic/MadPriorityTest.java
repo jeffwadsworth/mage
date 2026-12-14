@@ -217,4 +217,75 @@ public class MadPriorityTest extends CardTestPlayerBaseWithAIHelps {
         assertWonTheGame(playerA);
         assertGraveyardCount(playerA, "Giant Growth", 1);
     }
+
+    @Test
+    public void holdGrowthBeforeCombatWhenNoCreatureNeedsSaving() {
+        addCard(Zone.BATTLEFIELD, playerA, "Forest");
+        addCard(Zone.BATTLEFIELD, playerA, "Leatherback Baloth");
+        addCard(Zone.BATTLEFIELD, playerB, "Centaur Courser");
+        addCard(Zone.HAND, playerA, "Giant Growth");
+        aiPlayPriority(1, PhaseStep.UPKEEP, playerA);
+        aiPlayStep(1, PhaseStep.PRECOMBAT_MAIN, playerA);
+        attack(1, playerA, "Leatherback Baloth");
+        block(1, playerB, "Centaur Courser", "Leatherback Baloth");
+        aiPlayStep(1, PhaseStep.DECLARE_BLOCKERS, playerA);
+        setStopAt(1, PhaseStep.POSTCOMBAT_MAIN);
+        execute();
+        assertHandCount(playerA, "Giant Growth", 1);
+        assertTapped("Forest", false);
+        assertGraveyardCount(playerB, "Centaur Courser", 1);
+    }
+
+    @Test
+    public void keepShadeManaUntilTheBlockIsKnown() {
+        addCard(Zone.BATTLEFIELD, playerA, "Swamp", 3);
+        addCard(Zone.BATTLEFIELD, playerA, "Dread Shade");
+        addCard(Zone.BATTLEFIELD, playerB, "Balduvian Bears");
+        aiPlayPriority(1, PhaseStep.UPKEEP, playerA);
+        aiPlayStep(1, PhaseStep.PRECOMBAT_MAIN, playerA);
+        attack(1, playerA, "Dread Shade");
+        block(1, playerB, "Balduvian Bears", "Dread Shade");
+        aiPlayStep(1, PhaseStep.DECLARE_BLOCKERS, playerA);
+        setStopAt(1, PhaseStep.POSTCOMBAT_MAIN);
+        execute();
+        assertTappedCount("Swamp", false, 3);
+        assertGraveyardCount(playerB, "Balduvian Bears", 1);
+    }
+
+    @Test
+    public void pumpInResponseToRemovalBeforeCombat() {
+        addCard(Zone.BATTLEFIELD, playerA, "Mountain");
+        addCard(Zone.HAND, playerA, "Lightning Bolt");
+        addCard(Zone.BATTLEFIELD, playerB, "Forest");
+        addCard(Zone.HAND, playerB, "Giant Growth");
+        addCard(Zone.BATTLEFIELD, playerB, "Runeclaw Bear");
+        castSpell(1, PhaseStep.PRECOMBAT_MAIN, playerA, "Lightning Bolt", "Runeclaw Bear");
+        aiPlayStep(1, PhaseStep.PRECOMBAT_MAIN, playerB);
+        setStopAt(1, PhaseStep.BEGIN_COMBAT);
+        execute();
+        assertGraveyardCount(playerB, "Giant Growth", 1);
+        assertPermanentCount(playerB, "Runeclaw Bear", 1);
+    }
+
+    @Test
+    public void replenishEmptyHandWithoutSpendingAllLife() {
+        addCard(Zone.BATTLEFIELD, playerA, "Necropotence");
+        addCard(Zone.LIBRARY, playerA, "Swamp", 6);
+        aiPlayStep(1, PhaseStep.POSTCOMBAT_MAIN, playerA);
+        setStopAt(2, PhaseStep.UPKEEP);
+        execute();
+        Assert.assertTrue("Pay life only while the hand is depleted", playerA.getLife() >= 18 && playerA.getLife() < 20);
+        assertHandCount(playerA, 20 - playerA.getLife());
+    }
+
+    @Test
+    public void preserveLifeAtOneEvenWithEmptyHand() {
+        setLife(playerA, 1);
+        addCard(Zone.BATTLEFIELD, playerA, "Necropotence");
+        aiPlayStep(1, PhaseStep.POSTCOMBAT_MAIN, playerA);
+        setStopAt(2, PhaseStep.UPKEEP);
+        execute();
+        assertLife(playerA, 1);
+        assertHandCount(playerA, 0);
+    }
 }

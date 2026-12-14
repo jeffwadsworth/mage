@@ -86,11 +86,14 @@ public class ComputerPlayer6 extends ComputerPlayer {
 
     private MadTurnSearch.Result search(Game game, UUID actor, Boolean attack) {
         if (budget == null || budget.turn != game.getTurnNum() || !budget.gameId.equals(game.getId())) {
-            budget = new TurnBudget(game.getId(), game.getTurnNum(), Math.min(4, maxThinkTimeSecs));
+            budget = new TurnBudget(game.getId(), game.getTurnNum(), strategy == null ? Math.min(4, maxThinkTimeSecs) : strategy.seconds);
             actionCache.clear();
         }
         long start = System.nanoTime();
         long slice = budget.allocate(game.getTurnStepType(), attack != null, !game.getStack().isEmpty());
+        if (strategy != null) {
+            slice = Math.min(budget.remaining, slice * strategy.seconds / 4);
+        }
         if (slice == 0) {
             return null;
         }
@@ -102,7 +105,7 @@ public class ComputerPlayer6 extends ComputerPlayer {
         // Never let a timed-out worker retain or modify the live match.
         Game initial = game.createSimulationForAI();
         initial.setGameOptions(game.getOptions().copy());
-        Future<?> task = workers.submit(() -> search.search(initial, attack, maxDepth));
+        Future<?> task = workers.submit(() -> search.search(initial, attack, strategy == null ? maxDepth : strategy.actions));
         try {
             // Allow a running engine operation to finish, subject to the shared clock.
             long limit = Math.min(budget.remaining, slice + TimeUnit.MILLISECONDS.toNanos(150));
@@ -125,6 +128,9 @@ public class ComputerPlayer6 extends ComputerPlayer {
         MadTurnSearch.Result best = search.best();
         if (best != null && game instanceof AiAnalysis) {
             List<String> rows = new ArrayList<>();
+            if (strategy != null && best.line != null) {
+                projection("Projected continuation / " + best.line);
+            }
             rows.add(describe(game, best, attack));
             for (MadTurnSearch.Result move : best.alternatives) {
                 rows.add(describe(game, move, attack));
@@ -135,7 +141,7 @@ public class ComputerPlayer6 extends ComputerPlayer {
     }
 
     private String describe(Game game, MadTurnSearch.Result move, Boolean attack) {
-        return move.value + " pts   " + (move.play == null
+        return move.value + " pts   " + (strategy == null ? "" : "D" + move.depth + "   ") + (move.play == null
                 ? AiAnalysis.describe(game, move.plan, Boolean.TRUE.equals(attack))
                 : AiAnalysis.describe(game, move.play));
     }

@@ -35,6 +35,11 @@ final class MadTurnSearch {
     private final long deadline;
     private int remaining;
     private final int width;
+    private StrategicPlan strategy;
+    private int firstTurn;
+    private int iteration;
+    private boolean horizon;
+    private String continuation;
     private int depthLeft;
     private int priorities;
     private Decision pending;
@@ -64,8 +69,14 @@ final class MadTurnSearch {
                 }
             }
             // Publish a fresh snapshot. A timeout may leave the worker running.
-            best = new Result(best.play, best.plan, best.value);
+            Result snapshot = new Result(best.play, best.plan, best.value);
+            snapshot.line = best.line;
+            best = snapshot;
             best.alternatives = top;
+        }
+        best.depth = iteration;
+        for (Result move : best.alternatives) {
+            move.depth = iteration;
         }
         published = best;
     }
@@ -122,6 +133,8 @@ final class MadTurnSearch {
         final Ability play;
         final Map<UUID, List<UUID>> plan;
         final int value;
+        int depth;
+        String line;
         List<Result> alternatives = Collections.emptyList();
 
         Result(Ability play, Map<UUID, List<UUID>> plan, int value) {
@@ -167,6 +180,13 @@ final class MadTurnSearch {
 
     void search(Game initial, Boolean attack, int maxDepth) {
         Game game = prepare(initial);
+        strategy = ((ComputerPlayer) game.getPlayer(perspective)).getStrategy();
+        firstTurn = game.getTurnNum();
+        if (strategy != null && strategy.turns > 1) {
+            for (Player player : game.getPlayers().values()) {
+                StrategicPlan.sampleHidden(perspective, player, game);
+            }
+        }
         checkDefense = Boolean.TRUE.equals(attack) && game.getPlayers().size() == 2
                 && perspective.equals(game.getActivePlayerId());
         race = checkDefense && crowded(game) && game.getPlayers().values().stream().allMatch(p ->
@@ -187,6 +207,7 @@ final class MadTurnSearch {
         for (int depth = 0; depth <= maxDepth && !exhausted(); depth++) {
             // On a crowded battlefield, finish a small but diverse set of
             // lines before expanding the lists. Keep its result on timeout.
+            iteration = depth;
             preview = attack != null && depth == 0 && crowded(game);
             deeper = preview;
             if (ranking != null) {
@@ -208,6 +229,11 @@ final class MadTurnSearch {
         List<Ability> plays = ((SimulatedPlayer2) game.getPlayer(actor)).simulatePriority(game);
         plays.removeIf(a -> !(a instanceof ActivatedAbility) || a instanceof StaticAbility);
         ComputerPlayer6.optimize(game, plays);
+        UUID intended = ((ComputerPlayer) game.getPlayer(actor)).intendedCard();
+        if (intended != null) {
+            plays.sort(Comparator.comparingInt(a -> a instanceof PassAbility ? 0
+                    : intended.equals(a.getSourceId()) ? 1 : 2));
+        }
         return plays;
     }
 
@@ -217,6 +243,11 @@ final class MadTurnSearch {
     }
 
     void priority(Game game, UUID actor) {
+        if (strategy != null && !counterattack && game.getTurnNum() - firstTurn >= strategy.turns) {
+            horizon = true;
+            game.pause();
+            return;
+        }
         if (counterattack && !race && (game.getTurnStepType() == PhaseStep.POSTCOMBAT_MAIN
                 || game.getTurnStepType() == PhaseStep.END_TURN)) {
             combatFinished = true;
@@ -251,25 +282,49 @@ final class MadTurnSearch {
         // Keep the passed flags. Only taking an action or resolving the stack
         // reopens priority for players who have already passed.
         int errors = game.getTotalErrorsCount();
-        game.getTurn().resumePlay(game, true);
+        horizon = false;
+        if (strategy != null && strategy.turns > 1 && !counterattack && iteration > 0) {
+            // Use the engine's turn transition, including draws, extra turns and delayed effects.
+            // Keep iteration zero as a complete current-turn fallback on timeout.
+            game.pause();
+            game.resume();
+        } else {
+            game.getTurn().resumePlay(game, true);
+        }
         if (game.getTotalErrorsCount() != errors) {
             return null;
         }
+        String note = strategy == null || ranking == null ? null
+                : ((ComputerPlayer) game.getPlayer(perspective)).takeChoiceNote();
+        Integer value;
         if (pending != null) {
             Result result = choose(game, pending, depth, alpha, beta, false);
-            return result == null ? null : result.value;
+            value = result == null ? null : result.value;
+            continuation = result == null ? null : result.line;
+        } else {
+            value = scoreLeaf(game);
+            continuation = null;
         }
-        return scoreLeaf(game);
+        if (note != null) {
+            continuation = note + (continuation == null ? "" : " -> " + continuation);
+        }
+        return value;
     }
 
     private Integer scoreLeaf(Game game) {
-        if (game.isPaused() && !combatFinished) {
+        if (game.isPaused() && !combatFinished && !horizon) {
             return null;
         }
         if (counterattack && !race && !game.checkIfGameIsOver()) {
             return 0; // any surviving defense refutes forced lethal
         }
         int score = evaluate(game, perspective);
+        if (strategy != null && !game.checkIfGameIsOver()) {
+            score += strategy.potential(game, game.getPlayer(perspective));
+            if (horizon) {
+                return score;
+            }
+        }
         if (counterattack || !checkDefense || game.checkIfGameIsOver() || exhausted()) {
             return score;
         }
@@ -333,7 +388,7 @@ final class MadTurnSearch {
 
     private String position(Game game, Decision decision) {
         StringBuilder key = new StringBuilder(game.getState().getValue(true, game));
-        key.append(game.getState().getStepNum());
+        key.append(game.getTurnNum()).append("/").append(game.getState().getStepNum());
         for (Permanent permanent : game.getBattlefield().getAllPermanents()) {
             key.append(permanent.getId()).append(permanent.hasSummoningSickness());
         }
@@ -482,6 +537,13 @@ final class MadTurnSearch {
             if (best == null || (maximize ? value > best.value : value < best.value)
                     || (value == best.value && (provenPlay || move.play instanceof PassAbility))) {
                 best = new Result(move.play, move.plan, value);
+                if (strategy != null && ranking != null) {
+                    best.line = continuation;
+                    if (!root && maximize && move.play != null && !(move.play instanceof PassAbility)) {
+                        best.line = AiAnalysis.name(game, move.play.getSourceId())
+                                + (continuation == null ? "" : " -> " + continuation);
+                    }
+                }
             }
             if (root && !completedDepth) {
                 publish(best);

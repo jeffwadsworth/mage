@@ -16,14 +16,19 @@ public class MutateView extends CardsView {
     private final UUID id;
 
     public MutateView(Permanent permanent, Game game) {
-        this.name = permanent.getName();
-        this.id = permanent.getId();
+        this(permanent.getName(), permanent.getId());
         if (game != null) {
             permanent.getMutateForView().stream()
                     .map(game::getCard)
                     .filter(Objects::nonNull)
                     .forEach(c -> this.put(c.getId(), new CardView(c, game, false)));
         }
+    }
+
+    /** Rebuild a detached view without a running game. */
+    public MutateView(String name, UUID id) {
+        this.name = name;
+        this.id = id;
     }
 
     public String getName() {

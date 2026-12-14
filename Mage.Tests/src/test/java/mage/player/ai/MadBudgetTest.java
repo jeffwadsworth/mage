@@ -38,4 +38,21 @@ public class MadBudgetTest {
         assertEquals("move149", previous.get("position149"));
         assertNull(worker.best());
     }
+
+    @Test
+    public void isolatePriorityScoresAndEvictOldestAcrossWindows() {
+        UUID game = UUID.randomUUID();
+        ComputerPlayer6.TurnBudget budget = new ComputerPlayer6.TurnBudget(game, 1, 4);
+        MadTurnSearch worker = new MadTurnSearch(UUID.randomUUID(), 768, Long.MAX_VALUE, false, budget.hints);
+        for (int i = 0; i < 140; i++) {
+            budget.scores.put("state" + i, i);
+        }
+        worker.loadScores(budget.scores);
+        worker.saveScores(budget.scores);
+        assertEquals(128, budget.scores.size());
+        assertFalse(budget.scores.containsKey("state11"));
+        assertEquals(Integer.valueOf(139), budget.scores.get("state139"));
+        assertTrue(new ComputerPlayer6.TurnBudget(game, 2, 4).scores.isEmpty());
+        assertNull(worker.best());
+    }
 }

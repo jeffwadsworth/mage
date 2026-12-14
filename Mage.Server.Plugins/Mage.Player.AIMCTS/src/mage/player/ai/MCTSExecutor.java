@@ -48,6 +48,9 @@ final class MCTSExecutor {
         Game initial = sample(live);
         MCTSPlayer player = (MCTSPlayer) initial.getPlayer(actor);
         List<MCTSNodeNextAction> moves = MCTSNextActionFactory.choices(decision, player, initial);
+        if (decision == NextAction.PRIORITY) {
+            moves.removeIf(move -> ((PriorityNextAction) move).shouldHold(initial));
+        }
         if (moves.size() <= 1) {
             return moves.isEmpty() ? null : moves.get(0);
         }

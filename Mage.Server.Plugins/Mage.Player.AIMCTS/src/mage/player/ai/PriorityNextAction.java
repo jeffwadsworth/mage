@@ -32,6 +32,10 @@ final class PriorityNextAction extends MCTSNodeNextAction {
                 : (Integer) source.getCostsTagMap().get(PAYMENT);
     }
 
+    boolean shouldHold(Game game) {
+        return TemporaryCombatTrick.hold(game, ability);
+    }
+
     boolean spendsResources() {
         return ability.getCosts().stream().anyMatch(c -> c instanceof PayLifeCost
                 || c instanceof DiscardTargetCost || c instanceof DiscardHandCost

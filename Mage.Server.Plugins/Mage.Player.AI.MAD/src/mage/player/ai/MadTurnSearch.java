@@ -173,6 +173,9 @@ final class MadTurnSearch {
                 game.getBattlefield().getAllActivePermanents(p.getId()).stream()
                         .filter(c -> c.isCreature(game) && c.getPower().getValue() > 0).limit(3).count() == 3);
         List<Ability> plays = attack == null ? options(game, perspective) : null;
+        if (plays != null) {
+            plays.removeIf(play -> TemporaryCombatTrick.hold(game, play));
+        }
         if (plays != null && plays.size() == 1 && plays.get(0) instanceof PassAbility) {
             return;
         }

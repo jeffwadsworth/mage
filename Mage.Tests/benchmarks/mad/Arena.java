@@ -35,7 +35,7 @@ public class Arena extends TwoPlayerDuel {
             // 12 basic lands and four copies of each subsequent entry.
             "Swamp,Swamp,Swamp,Swamp,Dread Shade,Necropotence,Drudge Skeletons,Vampire Nighthawk,Sign in Blood,Disfigure,Gray Merchant of Asphodel,Gatekeeper of Malakir,Gifted Aetherborn",
             "Forest,Tropical Island,Breeding Pool,Yavimaya Coast,Kiora's Follower,Giant Growth,Rabid Bite,Coiling Oracle,Experiment One,Strangleroot Geist,Hydroid Krasis,Managorger Hydra,Rancor",
-            "Plains,Plains,Plains,Ancient Den,Basalt Monolith,Eye of Ojer Taq,Hangarback Walker,Steel Overseer,Porcelain Legionnaire,Myr Enforcer,Dispatch,Origin Spellbomb,Cloudgoat Ranger"
+            "Plains,Plains,Plains,Ancient Den,Basalt Monolith,Mind Stone,Hangarback Walker,Steel Overseer,Porcelain Legionnaire,Myr Enforcer,Dispatch,Origin Spellbomb,Cloudgoat Ranger"
     };
 
     Arena() {

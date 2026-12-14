@@ -12,6 +12,8 @@ import java.util.UUID;
 public class ComputerPlayerMCTS extends ComputerPlayer {
     private static final Logger logger = Logger.getLogger(ComputerPlayerMCTS.class);
     private final int skill;
+    private transient int budgetTurn = -1;
+    private transient long remaining;
     private transient int lastStep = -1;
     private transient int actionsThisStep;
 
@@ -39,7 +41,26 @@ public class ComputerPlayerMCTS extends ComputerPlayer {
 
     private MCTSNodeNextAction chooseMove(Game game, NextAction action) {
         try {
-            return new MCTSExecutor(playerId, skill).search(game, action);
+            if (strategy == null) {
+                return new MCTSExecutor(playerId, skill).search(game, action);
+            }
+            if (budgetTurn != game.getTurnNum()) {
+                budgetTurn = game.getTurnNum();
+                remaining = java.util.concurrent.TimeUnit.SECONDS.toNanos(strategy.seconds);
+            }
+            if (remaining <= 0) {
+                return null;
+            }
+            long start = System.nanoTime();
+            boolean early = game.getTurnStepType() == mage.constants.PhaseStep.UPKEEP
+                    || game.getTurnStepType() == mage.constants.PhaseStep.DRAW;
+            int share = action != NextAction.PRIORITY ? 2 : early ? 10 : game.getStack().isEmpty() ? 4 : 6;
+            long slice = Math.min(remaining, Math.max(50_000_000L, remaining / share));
+            try {
+                return new MCTSExecutor(playerId, skill, strategy, slice).search(game, action);
+            } finally {
+                remaining -= System.nanoTime() - start;
+            }
         } catch (RuntimeException ex) {
             if (isTestMode() && isFastFailInTestMode()) {
                 throw ex;

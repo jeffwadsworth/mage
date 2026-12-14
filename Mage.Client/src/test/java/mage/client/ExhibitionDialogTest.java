@@ -172,7 +172,7 @@ public class ExhibitionDialogTest {
     }
 
     @Test
-    public void zoneSnapshotsKeepOrderOwnerAndFaceDownState() {
+    public void zoneSnapshotsKeepOrderOwnerAndFaceDownState() throws Exception {
         duel = new ExhibitionDuel(frame -> fail());
         Player a = new ComputerPlayer7("A", RangeOfInfluence.ALL, 1);
         Player b = new ComputerPlayer7("B", RangeOfInfluence.ALL, 1);
@@ -196,6 +196,10 @@ public class ExhibitionDialogTest {
         hidden.setFaceDown(false, duel);
         duel.getExile().removeCard(hidden);
         ExhibitionPosition after = new ExhibitionPosition(duel, seats);
+        mage.game.permanent.PermanentCard land = new mage.game.permanent.PermanentCard(swamp(a), a.getId(), duel);
+        land.setTapped(true);
+        after.sides[0].resources.add(new mage.view.PermanentView(land, null, a.getId(), duel));
+        after.sides[0].resources.get(0).getCardIcons().add(mage.abilities.icon.CardIconImpl.FACE_DOWN);
         assertEquals(2, before.sides[0].library.size());
         assertEquals(top.getId(), before.sides[0].library.get(0).getId());
         assertEquals(bottom.getId(), after.sides[0].library.get(0).getId());
@@ -205,6 +209,54 @@ public class ExhibitionDialogTest {
         assertTrue(before.sides[0].faceDown.contains(hidden.getId()));
         assertTrue(after.sides[0].exile.isEmpty());
         assertEquals(1, after.sides[1].exile.size());
+
+        ExhibitionPosition.Preview preview = new ExhibitionPosition.Preview(
+                Collections.singletonMap(top.getId(), Collections.singletonList(hidden.getId())));
+        ExhibitionDuel.Frame frame = new ExhibitionDuel.Frame("Decision", new String[]{"A", "B"},
+                "Stack", "1. Play 32 pts", "Log", false, before, after, Collections.singletonList(preview));
+        ExhibitionDuel.Frame end = new ExhibitionDuel.Frame("End", frame.boards, "", "", "", true,
+                null, after, Collections.emptyList());
+        java.nio.file.Path file = java.nio.file.Files.createTempFile("game", ".xmage-replay");
+        try {
+            new ExhibitionReplay(Arrays.asList(frame, end), 0).save(file);
+            ExhibitionReplay loaded = ExhibitionReplay.load(file);
+            ExhibitionDuel.Frame restored = loaded.frames.get(0);
+            mage.view.PermanentView resource = (mage.view.PermanentView) restored.after.sides[0].resources.get(0);
+            assertTrue(resource.isTapped());
+            assertEquals(mage.abilities.icon.CardIconImpl.FACE_DOWN.getIconType(),
+                    resource.getCardIcons().get(0).getIconType());
+            assertEquals(land.getId(), resource.getMutateView().getId());
+            assertEquals(frame.moves, restored.moves);
+            assertEquals(frame.events, restored.events);
+            assertEquals(frame.stack, restored.stack);
+            assertEquals(top.getId(), restored.before.sides[0].library.get(0).getId());
+            assertEquals(last.getId(), restored.before.sides[1].graveyard.get(0).getId());
+            assertTrue(restored.before.sides[0].faceDown.contains(hidden.getId()));
+            assertTrue(restored.after.sides[0].exile.isEmpty());
+            assertEquals(hidden.getId(), restored.previews.get(0).links.get(0).to);
+            assertTrue(loaded.frames.get(1).automatic);
+            SwingUtilities.invokeAndWait(() -> {
+                panel = new ExhibitionDialog();
+                panel.openReplay(loaded);
+                assertEquals(0, panel.history.getSelectedIndex());
+                panel.preview(0);
+                assertSame(restored.before, panel.board.position);
+                panel.step.doClick(0);
+                assertEquals(1, panel.history.getSelectedIndex());
+                assertTrue(panel.saveReplay.isEnabled());
+                assertFalse(panel.pause.isEnabled());
+            });
+            byte[] bytes = java.nio.file.Files.readAllBytes(file);
+            java.nio.file.Files.write(file, Arrays.copyOf(bytes, bytes.length - 1));
+            try {
+                ExhibitionReplay.load(file);
+                fail("Truncated recording accepted");
+            } catch (java.io.IOException expected) {
+                assertTrue(expected.getMessage().contains("invalid"));
+            }
+        } finally {
+            java.nio.file.Files.deleteIfExists(file);
+        }
     }
 
     @Test
@@ -228,6 +280,54 @@ public class ExhibitionDialogTest {
             }
             panel.stop.doClick(0);
         });
+    }
+
+    @Test
+    public void replayReopensAtBookmarkAndKeepsLaterDecisions() throws Exception {
+        duel = new ExhibitionDuel(frame -> fail());
+        ExhibitionPosition board = position();
+        List<ExhibitionDuel.Frame> frames = new ArrayList<>();
+        for (String title : Arrays.asList("Opening", "Bookmark", "Final")) {
+            frames.add(new ExhibitionDuel.Frame(title, new String[]{"A", "B"}, "", "", "", false,
+                    null, board, Collections.emptyList()));
+        }
+        java.nio.file.Path file = java.nio.file.Files.createTempFile("bookmark", ".xmage-replay");
+        try {
+            new ExhibitionReplay(frames, 1).save(file);
+            ExhibitionReplay copy = ExhibitionReplay.load(file);
+            SwingUtilities.invokeAndWait(() -> {
+                panel = new ExhibitionDialog();
+                assertFalse(panel.saveReplay.isEnabled());
+                panel.openReplay(copy);
+                assertEquals("Bookmark", panel.history.getSelectedValue().title);
+                panel.latest.doClick(0);
+                assertEquals("Final", panel.history.getSelectedValue().title);
+                panel.replay.doClick(0);
+                assertEquals("Opening", panel.history.getSelectedValue().title);
+                panel.replay.doClick(0);
+            });
+        } finally {
+            java.nio.file.Files.deleteIfExists(file);
+        }
+    }
+
+    @Test
+    public void rejectsUnknownReplayVersion() throws Exception {
+        java.nio.file.Path file = java.nio.file.Files.createTempFile("future", ".xmage-replay");
+        try {
+            try (java.io.DataOutputStream out = new java.io.DataOutputStream(
+                    new java.util.zip.GZIPOutputStream(java.nio.file.Files.newOutputStream(file)))) {
+                out.writeUTF("XMage exhibition 99");
+            }
+            try {
+                ExhibitionReplay.load(file);
+                fail("Unsupported version accepted");
+            } catch (java.io.IOException expected) {
+                assertTrue(expected.getMessage().contains("version"));
+            }
+        } finally {
+            java.nio.file.Files.deleteIfExists(file);
+        }
     }
 
     private ExhibitionPosition position() {

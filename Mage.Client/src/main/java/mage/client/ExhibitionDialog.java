@@ -37,6 +37,10 @@ final class ExhibitionDialog extends JPanel {
     private final JCheckBox sounds = new JCheckBox("Sound");
     private final JCheckBox skip = new JCheckBox("Skip idle passes", true);
     private final JComboBox<String> speed = new JComboBox<>(new String[]{"Slow", "Normal", "Fast", "Instant"});
+    final JButton saveReplay = new JButton("Save replay...");
+    final JButton loadReplay = new JButton("Load replay...");
+    private boolean busy;
+    private File replayFolder;
     private final JLabel status = new JLabel("Choose a preset or open a deck file for each seat.");
     private final JTextArea left = area();
     private final JTextArea right = area();
@@ -102,7 +106,17 @@ final class ExhibitionDialog extends JPanel {
             controls.add(control);
         }
         header.add(controls, BorderLayout.CENTER);
-        header.add(status, BorderLayout.SOUTH);
+        JPanel recording = new JPanel(new BorderLayout());
+        JPanel files = new JPanel(new FlowLayout(FlowLayout.RIGHT, 4, 0));
+        files.add(saveReplay);
+        files.add(loadReplay);
+        saveReplay.setToolTipText("Save all decisions so far, including hidden cards and the current bookmark");
+        loadReplay.setToolTipText("Stop or finish the current game before opening a recording");
+        saveReplay.addActionListener(e -> chooseReplay(true));
+        loadReplay.addActionListener(e -> chooseReplay(false));
+        recording.add(status, BorderLayout.CENTER);
+        recording.add(files, BorderLayout.EAST);
+        header.add(recording, BorderLayout.SOUTH);
         add(header, BorderLayout.NORTH);
 
         JPanel boards = new JPanel(new GridLayout(1, 2, 8, 0));
@@ -238,6 +252,87 @@ final class ExhibitionDialog extends JPanel {
         running(false);
     }
 
+    ExhibitionReplay recording() {
+        return new ExhibitionReplay(java.util.Collections.list(frames.elements()), history.getSelectedIndex());
+    }
+
+    void openReplay(ExhibitionReplay recording) {
+        stopReplay();
+        frames.clear();
+        recording.frames.forEach(frames::addElement);
+        select(recording.selected);
+    }
+
+    private void chooseReplay(boolean saving) {
+        stopReplay();
+        if (game != null) {
+            pause(true);
+        }
+        JFileChooser chooser = new JFileChooser(replayFolder);
+        chooser.setFileFilter(new javax.swing.filechooser.FileNameExtensionFilter(
+                "XMage exhibition (*.xmage-replay)", "xmage-replay"));
+        chooser.setDialogTitle(saving ? "Save replay including hidden cards" : "Load exhibition replay");
+        if (saving) {
+            chooser.setSelectedFile(new File("Exhibition.xmage-replay"));
+        }
+        int result = saving ? chooser.showSaveDialog(this) : chooser.showOpenDialog(this);
+        if (result != JFileChooser.APPROVE_OPTION) {
+            return;
+        }
+        replayFolder = chooser.getCurrentDirectory();
+        File file = chooser.getSelectedFile();
+        if (saving && !file.getName().toLowerCase(java.util.Locale.ROOT).endsWith(".xmage-replay") && !file.isDirectory()) {
+            file = new File(file.getPath() + ".xmage-replay");
+        }
+        if (saving && file.exists() && JOptionPane.showConfirmDialog(this,
+                "Replace " + file.getName() + "?", "Save replay", JOptionPane.YES_NO_OPTION)
+                != JOptionPane.YES_OPTION) {
+            return;
+        }
+        transfer(file, saving);
+    }
+
+    void transfer(File file, boolean saving) {
+        ExhibitionReplay snapshot = saving ? recording() : null;
+        busy = true;
+        start.setEnabled(false);
+        navigation();
+        JButton button = saving ? saveReplay : loadReplay;
+        String label = button.getText();
+        button.setText(saving ? "Saving..." : "Loading...");
+        new SwingWorker<ExhibitionReplay, Void>() {
+            @Override
+            protected ExhibitionReplay doInBackground() throws Exception {
+                if (saving) {
+                    snapshot.save(file.toPath());
+                    return null;
+                }
+                return ExhibitionReplay.load(file.toPath());
+            }
+
+            @Override
+            protected void done() {
+                try {
+                    ExhibitionReplay loaded = get();
+                    if (loaded != null) {
+                        openReplay(loaded);
+                    } else {
+                        status.setText("Saved " + snapshot.frames.size() + " decisions to " + file.getName());
+                    }
+                } catch (Exception ex) {
+                    Throwable cause = ex.getCause() == null ? ex : ex.getCause();
+                    JOptionPane.showMessageDialog(ExhibitionDialog.this, cause.getMessage(),
+                            saving ? "Cannot save replay" : "Cannot load replay", JOptionPane.ERROR_MESSAGE);
+                } finally {
+                    busy = false;
+                    button.setText(label);
+                    start.setEnabled(game == null);
+                    navigation();
+                }
+            }
+        }.execute();
+    }
+
     private void schedule(Timer clock, ExhibitionDuel.Frame frame) {
         int delay = skip.isSelected() && frame.automatic ? 0 : new int[]{2200, 900, 250, 0}[speed.getSelectedIndex()];
         clock.setInitialDelay(delay);
@@ -349,6 +444,8 @@ final class ExhibitionDialog extends JPanel {
 
     private void navigation() {
         int i = history.getSelectedIndex();
+        saveReplay.setEnabled(!busy && i >= 0);
+        loadReplay.setEnabled(!busy && game == null && start.isEnabled());
         back.setEnabled(i > 0);
         latest.setEnabled(i >= 0 && i < frames.size() - 1);
         replay.setEnabled(frames.size() > 1);
@@ -358,7 +455,7 @@ final class ExhibitionDialog extends JPanel {
     private void running(boolean active) {
         first.enableSetup(!active);
         second.enableSetup(!active);
-        start.setEnabled(!active);
+        start.setEnabled(!active && !busy);
         pause.setEnabled(active);
         stop.setEnabled(active);
         navigation();

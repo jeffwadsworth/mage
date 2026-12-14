@@ -7,6 +7,7 @@ feature/monte-carlo-ai branches). No network or checkout changes are made here.
 
 python Mage.Tests/benchmarks/mad/mirrors.py
 The default series scores 20 games per rival, swapping seats within each pair.
+Use --stress for 30 games per rival with the stress decks and a repetition guard.
 Supply a custom sequence such as O0 O1 M0 M1 to run a subset.
 O = original MAD, M = Monte Carlo. Even numbers put current MAD first.
 Tens select red, blue, green or white. M8 and O9 are unscored warm-ups.
@@ -61,7 +62,10 @@ def sources(folder):
             (folder / name).write_bytes(source.encode("utf8"))
 
 
-def summarize(log):
+STRESS = "O0 O1 M1 M0 M10 M11 O11 O10 O20 O21 M21 M20 M2 M3 O3 O2 O12 O13 M13 M12 M22 M23 O23 O22 O4 O5 M5 M4 M14 M15 O15 O14 O24 O25 M25 M24 M6 M7 O7 O6 O16 O17 M17 M16 M26 M27 O27 O26 O8 O9 M9 M8 M18 M19 O19 O18 O28 O29 M29 M28".split()
+
+
+def summarize(log, stress=False):
     libraries = {}
     times = {}
     results = {}
@@ -92,13 +96,16 @@ def summarize(log):
                 turns[turn][1] += int(elapsed)
         elif event == "LOG" and data.startswith("New attacks "):
             attacks += 1
+        elif event == "GUARD":
+            print("Forced pass", code, data)
         elif event == "END":
             if not data.endswith("errors=0") or seat != 2:
                 raise RuntimeError(data)
-            if code in ("M8", "O9"):
+            if code in (("M38",) if stress else ("M8", "O9")):
                 continue
             rival = "Old" if code[0] == "O" else "MC"
-            deck = ("red", "blue", "green", "white")[int(code[1:]) // 10]
+            decks = ("devotion", "tempo", "artifacts") if stress else ("red", "blue", "green", "white")
+            deck = decks[int(code[1:]) // 10]
             winner = data.split()[2] if " is the winner" in data else "draw"
             for group in [(rival, deck), (rival, "all")]:
                 record = results.setdefault(group, [0, 0, 0])
@@ -118,7 +125,8 @@ def summarize(log):
 
 
 def main():
-    codes = sys.argv[1:] or SERIES.split()
+    stress = sys.argv[1:] == ["--stress"]
+    codes = STRESS if stress else sys.argv[1:] or SERIES.split()
     if not all(re.fullmatch("[OM][0-3]?[0-9]", code) for code in codes):
         raise ValueError("Use codes like O0 O1 M0 M1")
     report = TESTS / "target/surefire-reports/TEST-org.mage.test.AI.basic.MadPriorityTest.xml"
@@ -130,6 +138,30 @@ def main():
         subprocess.run(["javac", "--release", "8", "-proc:none", "-encoding", "UTF-8",
                         "-cp", cp, "-d", temp, str(HERE / "Arena.java"),
                         *map(str, folder.glob("*.java"))], check=True)
+        if stress:
+            import concurrent.futures
+            import shutil
+
+            def batch(i):
+                work = folder / str(i)
+                (work / "db").mkdir(parents=True)
+                shutil.copyfile(TESTS / "db/cards.h2.mv.db", work / "db/cards.h2.mv.db")
+                schedule = [codes[j * 6 + (i + 2 * (j // 2)) % 6] for j in range(10)]
+                log = OUTPUT / f"stress-{i}.log"
+                with log.open("wb") as stream:
+                    subprocess.run(["java", "-Xmx4g", "-XX:ActiveProcessorCount=3", "-Dmad.stress=true",
+                                    "-Dfile.encoding=UTF-8", "-Dxmage.tests.fastScanDb=true",
+                                    "-cp", temp + os.pathsep + cp, "Arena", "M38", *schedule],
+                                   cwd=work, stdout=stream, check=True)
+                return log
+
+            # Private databases and equal CPU settings across runs. M38 warms each JVM.
+            with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
+                logs = list(pool.map(batch, range(6)))
+            combined = OUTPUT / "stress.log"
+            combined.write_bytes(b"\n".join(log.read_bytes() for log in logs))
+            summarize(combined, True)
+            return
         log = OUTPUT / "matches.log"
         with log.open("wb") as stream:
             subprocess.run(["java", "-Xmx4g", "-Dfile.encoding=UTF-8", "-Dxmage.tests.fastScanDb=true",

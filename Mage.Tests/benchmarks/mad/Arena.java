@@ -30,6 +30,14 @@ public class Arena extends TwoPlayerDuel {
             "Plains,Savannah Lions,Elite Vanguard,Silvercoat Lion,Youthful Knight,White Knight,Serra Angel,Blade of the Sixth Pride,Porcelain Legionnaire,Leonin Skyhunter"
     };
 
+    private static final boolean STRESS = Boolean.getBoolean("mad.stress");
+    private static final String[] STRESS_LISTS = {
+            // 12 basic lands and four copies of each subsequent entry.
+            "Swamp,Swamp,Swamp,Swamp,Dread Shade,Necropotence,Drudge Skeletons,Vampire Nighthawk,Sign in Blood,Disfigure,Gray Merchant of Asphodel,Gatekeeper of Malakir,Gifted Aetherborn",
+            "Forest,Tropical Island,Breeding Pool,Yavimaya Coast,Kiora's Follower,Giant Growth,Rabid Bite,Coiling Oracle,Experiment One,Strangleroot Geist,Hydroid Krasis,Managorger Hydra,Rancor",
+            "Plains,Plains,Plains,Ancient Den,Basalt Monolith,Eye of Ojer Taq,Hangarback Walker,Steel Overseer,Porcelain Legionnaire,Myr Enforcer,Dispatch,Origin Spellbomb,Cloudgoat Ranger"
+    };
+
     Arena() {
         super(MultiplayerAttackOption.MULTIPLE, RangeOfInfluence.ALL,
                 MulliganType.GAME_DEFAULT.getMulligan(0), 60, 20, 7);
@@ -50,6 +58,32 @@ public class Arena extends TwoPlayerDuel {
     public void informPlayers(String message) {
         log("LOG " + message.replaceAll("<[^>]*>", ""));
         super.informPlayers(message);
+    }
+
+    // Match harness only. Limit repeated voluntary actions in the same
+    // position, regardless of bot. Flag every forced pass for separate analysis.
+    private final Map<String, Integer> repeats = new HashMap<>();
+    private final Map<UUID, Integer> actions = new HashMap<>();
+    private int step = -1;
+
+    private boolean decide(Player player, java.util.function.BooleanSupplier priority) {
+        if (step != getState().getStepNum()) {
+            repeats.clear();
+            actions.clear();
+            step = getState().getStepNum();
+        }
+        String key = player.getId() + getState().getValue(true, this) + player.getManaPool();
+        if (repeats.getOrDefault(key, 0) >= 4 || actions.getOrDefault(player.getId(), 0) >= 32) {
+            log("GUARD " + player.getName() + " " + getTurnNum() + " " + getTurnStepType());
+            player.pass(this);
+            return false;
+        }
+        boolean acted = priority.getAsBoolean();
+        if (acted) {
+            repeats.merge(key, 1, Integer::sum);
+            actions.merge(player.getId(), 1, Integer::sum);
+        }
+        return acted;
     }
 
     private static void stamp(Game game, Player player, String action, long start) {
@@ -76,7 +110,7 @@ public class Arena extends TwoPlayerDuel {
         public boolean priority(Game game) {
             long start = now();
             try {
-                return super.priority(game);
+                return STRESS ? ((Arena) game).decide(this, () -> super.priority(game)) : super.priority(game);
             } finally {
                 stamp(game, this, "P", start);
             }
@@ -114,7 +148,7 @@ public class Arena extends TwoPlayerDuel {
         public boolean priority(Game game) {
             long start = now();
             try {
-                return super.priority(game);
+                return STRESS ? ((Arena) game).decide(this, () -> super.priority(game)) : super.priority(game);
             } finally {
                 stamp(game, this, "P", start);
             }
@@ -152,7 +186,7 @@ public class Arena extends TwoPlayerDuel {
         public boolean priority(Game game) {
             long start = now();
             try {
-                return super.priority(game);
+                return STRESS ? ((Arena) game).decide(this, () -> super.priority(game)) : super.priority(game);
             } finally {
                 stamp(game, this, "P", start);
             }
@@ -176,12 +210,13 @@ public class Arena extends TwoPlayerDuel {
     private void seat(Player player, int seed, int list) throws Exception {
         Deck deck = new Deck();
         List<Card> cards = new ArrayList<>();
-        String[] names = LISTS[list].split(",");
-        for (String name : names) {
+        String[] names = (STRESS ? STRESS_LISTS : LISTS)[list].split(",");
+        for (int index = 0; index < names.length; index++) {
+            String name = names[index];
             boolean land = name.equals(names[0]);
             String group = land ? "basiclands" : name.substring(0, 1).toLowerCase(Locale.ROOT);
-            String cardClass = "mage.cards." + group + "." + name.replace(" of the ", " Of The ").replace(" ", "");
-            for (int k = 0; k < (land ? 24 : 4); k++) {
+            String cardClass = "mage.cards." + group + "." + name.replace(" of the ", " Of The ").replace(" of ", " Of ").replace(" in ", " In ").replace("'", "").replace(" ", "");
+            for (int k = 0; k < (index == 0 ? (STRESS ? 12 : 24) : 4); k++) {
                 cards.add((Card) Class.forName(cardClass).getConstructor(UUID.class, CardSetInfo.class)
                         .newInstance(player.getId(), new CardSetInfo(name, "M10", "1", Rarity.COMMON)));
             }
@@ -220,8 +255,9 @@ public class Arena extends TwoPlayerDuel {
                 Player first = n % 2 == 0 ? current : rival;
                 int seed = 7900 + (n / 2) * 2;
                 RandomUtil.setSeed(seed);
-                game.seat(first, seed, n / 10);
-                game.seat(first == current ? rival : current, seed + 1, n / 10);
+                int list = n / 10 % (STRESS ? STRESS_LISTS : LISTS).length;
+                game.seat(first, seed, list);
+                game.seat(first == current ? rival : current, seed + 1, list);
                 game.setStartingPlayerId(first.getId());
                 game.getOptions().stopOnTurn = 51;
                 game.getOptions().stopAtStep = PhaseStep.UNTAP;

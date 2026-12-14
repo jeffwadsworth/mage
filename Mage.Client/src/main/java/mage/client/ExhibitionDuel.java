@@ -19,6 +19,8 @@ import mage.player.ai.AiAnalysis;
 import mage.player.ai.ComputerPlayer7;
 import mage.player.ai.ComputerPlayerMCTS;
 import mage.players.Player;
+import mage.view.CardView;
+import java.util.HashMap;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -115,6 +117,7 @@ final class ExhibitionDuel extends TwoPlayerDuel implements AiAnalysis {
     private final List<ExhibitionPosition.Preview> candidates = new ArrayList<>();
     private ExhibitionPosition before;
     private long snapshotNanos;
+    private final transient Map<UUID, CardView> prints = new HashMap<>();
     private final Player[] seats = new Player[2];
     private volatile boolean stopped;
 
@@ -159,7 +162,7 @@ final class ExhibitionDuel extends TwoPlayerDuel implements AiAnalysis {
         scores = rows;
         // Capture before the chosen move leaves the hand or changes combat.
         long start = System.nanoTime();
-        before = new ExhibitionPosition(this, seats);
+        before = new ExhibitionPosition(this, seats, prints);
         snapshotNanos = System.nanoTime() - start;
     }
 
@@ -181,7 +184,8 @@ final class ExhibitionDuel extends TwoPlayerDuel implements AiAnalysis {
     private String board(Player player) {
         StringBuilder text = new StringBuilder(player.getName()).append("    Life ").append(player.getLife())
                 .append("    Library ").append(player.getLibrary().size())
-                .append("    Graveyard ").append(player.getGraveyard().size()).append("\n\n");
+                .append("    Graveyard ").append(player.getGraveyard().size())
+                .append("    Exile ").append(getExile().getCardsOwned(this, player.getId()).size()).append("\n\n");
         text.append("Hand   ").append(player.getHand().getCards(this).stream()
                 .map(card -> AiAnalysis.name(this, card.getId())).collect(Collectors.joining(", ")));
         text.append("\n\nBattlefield\n");
@@ -206,7 +210,7 @@ final class ExhibitionDuel extends TwoPlayerDuel implements AiAnalysis {
         boolean scored = !moves.isEmpty() && before != null;
         emit(new Frame(title, new String[]{board(seats[0]), board(seats[1])},
                 stack.isEmpty() ? "Empty stack" : "Stack / " + stack, moves, log.toString(), automatic,
-                scored ? before : null, new ExhibitionPosition(this, seats),
+                scored ? before : null, new ExhibitionPosition(this, seats, prints),
                 scored ? new ArrayList<>(candidates) : Collections.emptyList()));
         log.setLength(0);
     }

@@ -1,5 +1,8 @@
 package mage.client;
 
+import mage.client.ExhibitionBoard.Zone;
+import mage.client.ExhibitionPosition.Side;
+import mage.view.CardView;
 import mage.util.ThreadUtils;
 import mage.util.XmageThreadFactory;
 
@@ -24,7 +27,8 @@ final class ExhibitionDialog extends JPanel {
     final JButton replay = new JButton("Replay");
     final JButton latest = new JButton("Latest");
     final ExhibitionBoard board = new ExhibitionBoard();
-    private final JTabbedPane views = new JTabbedPane();
+    final JTabbedPane views = new JTabbedPane();
+    final ZoneInspector zones = new ZoneInspector();
     private final JTextArea[] options = new JTextArea[5];
     private final JLabel caption = new JLabel("  Top 5   /   Hover a move to preview");
     private final Timer playback = new Timer(900, e -> replayNext());
@@ -49,19 +53,32 @@ final class ExhibitionDialog extends JPanel {
     private boolean following;
 
     static void open(JFrame owner) {
-        JDialog window = new JDialog(owner, "AI exhibition  /  Local duel", false);
+        JFrame window = new JFrame("AI exhibition  /  Local duel", owner.getGraphicsConfiguration());
+        window.setIconImages(owner.getIconImages());
+        WindowAdapter closeWithClient = new WindowAdapter() {
+            @Override
+            public void windowClosed(WindowEvent e) {
+                window.dispose();
+            }
+        };
+        owner.addWindowListener(closeWithClient);
         ExhibitionDialog panel = new ExhibitionDialog();
         window.setContentPane(panel);
         window.setDefaultCloseOperation(WindowConstants.DISPOSE_ON_CLOSE);
         window.addWindowListener(new WindowAdapter() {
             @Override
             public void windowClosed(WindowEvent e) {
+                owner.removeWindowListener(closeWithClient);
                 panel.cancel();
             }
         });
-        Dimension screen = Toolkit.getDefaultToolkit().getScreenSize();
-        window.setMinimumSize(new Dimension(Math.min(1050, screen.width - 40), Math.min(640, screen.height - 80)));
-        window.setSize(Math.min(1600, screen.width - 40), Math.min(1050, screen.height - 80));
+        GraphicsConfiguration config = owner.getGraphicsConfiguration();
+        Insets insets = Toolkit.getDefaultToolkit().getScreenInsets(config);
+        Dimension screen = config.getBounds().getSize();
+        screen.width -= insets.left + insets.right;
+        screen.height -= insets.top + insets.bottom;
+        window.setMinimumSize(new Dimension(Math.min(1050, screen.width - 40), Math.min(640, screen.height - 12)));
+        window.setSize(Math.min(1600, screen.width - 40), Math.min(1050, screen.height - 12));
         window.setLocationRelativeTo(owner);
         window.setVisible(true);
     }
@@ -98,9 +115,28 @@ final class ExhibitionDialog extends JPanel {
         table.add(scroll(moves, "Top five moves"), BorderLayout.NORTH);
         moves.setRows(6);
         views.addTab("Battlefield", board);
-        views.setToolTipTextAt(0, "Hover a card to enlarge it. Click a graveyard to inspect its cards.");
+        views.setToolTipTextAt(0, "Hover a card to enlarge it. Select a zone under either life total to inspect its cards.");
         board.setMinimumSize(new Dimension(480, 370));
+        views.addTab("Zones", zones);
         views.addTab("Text view", table);
+        for (int seat = 0; seat < board.zones.length; seat++) {
+            final int index = seat;
+            for (Zone zone : Zone.values()) {
+                board.zones[index][zone.ordinal()].addActionListener(e -> {
+                    zones.select(index, zone);
+                    views.setSelectedComponent(zones);
+                });
+            }
+        }
+        views.addChangeListener(e -> {
+            if (views.getSelectedComponent() == zones) {
+                stopReplay();
+                if (game != null) {
+                    pause(true);
+                }
+                zones.refresh();
+            }
+        });
         JPanel analysis = new JPanel(new BorderLayout(0, 4));
         JPanel rows = new JPanel(new GridLayout(5, 1, 0, 2));
         for (int i = 0; i < options.length; i++) {
@@ -242,6 +278,9 @@ final class ExhibitionDialog extends JPanel {
             caption.setText("  Top 5   /   Hover a move to preview");
             board.showPosition(frame.after, null);
         }
+        if (views.getSelectedComponent() == zones) {
+            zones.refresh();
+        }
     }
 
     private static JSplitPane split(int direction, Component a, Component b, double ratio) {
@@ -375,6 +414,8 @@ final class ExhibitionDialog extends JPanel {
         stopReplay();
         frames.clear();
         board.showPosition(null, null);
+        views.setSelectedComponent(board);
+        zones.refresh();
         caption.setText("  Top 5   /   Hover a move to preview");
         for (JTextArea option : options) {
             option.setText("");
@@ -425,6 +466,100 @@ final class ExhibitionDialog extends JPanel {
                 status.setText("Exhibition failed");
                 JOptionPane.showMessageDialog(this, error.toString(), "Cannot play exhibition", JOptionPane.ERROR_MESSAGE);
             }
+        }
+    }
+
+    final class ZoneInspector extends JPanel {
+        private final JToggleButton[][] buttons = new JToggleButton[2][Zone.values().length];
+        final JList<String> list = new JList<>();
+        private final JLabel title = new JLabel();
+        private final JLabel detail = new JLabel(" ", SwingConstants.CENTER);
+        private int seat;
+        private Zone zone = Zone.LIBRARY;
+        private java.util.List<CardView> cards = java.util.Collections.emptyList();
+        private final JPanel picture = new JPanel() {
+            @Override
+            protected void paintComponent(Graphics g) {
+                super.paintComponent(g);
+                int i = list.getSelectedIndex();
+                if (i >= 0 && i < cards.size()) {
+                    int w = Math.min(300, Math.min(getWidth(), getHeight() * 5 / 7));
+                    int h = w * 7 / 5;
+                    g.drawImage(board.image(cards.get(i)), (getWidth() - w) / 2, (getHeight() - h) / 2, w, h, null);
+                }
+            }
+        };
+
+        ZoneInspector() {
+            super(new BorderLayout(8, 8));
+            setBorder(new EmptyBorder(8, 8, 8, 8));
+            JPanel selectors = new JPanel(new GridLayout(2, 3, 4, 4));
+            ButtonGroup group = new ButtonGroup();
+            for (int i = 0; i < buttons.length; i++) {
+                final int index = i;
+                for (Zone z : Zone.values()) {
+                    JToggleButton button = new JToggleButton();
+                    button.setMargin(new Insets(3, 2, 3, 2));
+                    button.addActionListener(e -> select(index, z));
+                    group.add(button);
+                    selectors.add(button);
+                    buttons[i][z.ordinal()] = button;
+                }
+            }
+            add(selectors, BorderLayout.NORTH);
+            list.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
+            list.setFixedCellHeight(26);
+            list.addListSelectionListener(e -> {
+                int i = list.getSelectedIndex();
+                detail.setText(i < 0 || i >= cards.size() ? " " : cards.get(i).getId().toString());
+                picture.repaint();
+            });
+            JPanel body = new JPanel(new BorderLayout(6, 6));
+            body.add(title, BorderLayout.NORTH);
+            picture.setBackground(new Color(0x142632));
+            body.add(split(JSplitPane.HORIZONTAL_SPLIT, new JScrollPane(list), picture, 0.53));
+            detail.setFont(new Font(Font.MONOSPACED, Font.PLAIN, 12));
+            body.add(detail, BorderLayout.SOUTH);
+            add(body);
+            refresh();
+        }
+
+        void select(int index, Zone selected) {
+            seat = index;
+            zone = selected;
+            list.clearSelection();
+            refresh();
+        }
+
+        void refresh() {
+            ExhibitionPosition position = board.position;
+            for (int i = 0; i < buttons.length; i++) {
+                for (Zone z : Zone.values()) {
+                    JToggleButton button = buttons[i][z.ordinal()];
+                    int count = position == null ? 0 : z.cards(position.sides[i]).size();
+                    button.setText((i == 0 ? "A" : "B") + "   /   " + z.title + "  " + count);
+                    button.setSelected(i == seat && z == zone);
+                }
+            }
+            Side side = position == null ? null : position.sides[seat];
+            int selected = Math.max(0, list.getSelectedIndex());
+            cards = side == null ? java.util.Collections.emptyList() : zone.cards(side);
+            title.setText(side == null ? "Start a game to inspect the zones."
+                    : side.name + "   /   " + zone.title + (cards.isEmpty() ? " is empty"
+                    : zone == Zone.EXILE ? "   /   By owner" : "   /   Top card first"));
+            String[] names = new String[cards.size()];
+            for (int i = 0; i < names.length; i++) {
+                CardView card = cards.get(i);
+                names[i] = "  " + (i + 1) + ".   " + card.getName()
+                        + (side.faceDown.contains(card.getId()) ? "   (face down)" : "")
+                        + "   [" + card.getId().toString().substring(0, 3) + "]";
+            }
+            list.setListData(names);
+            if (!cards.isEmpty()) {
+                list.setSelectedIndex(Math.min(selected, cards.size() - 1));
+                list.ensureIndexIsVisible(list.getSelectedIndex());
+            }
+            picture.repaint();
         }
     }
 

@@ -12,6 +12,9 @@ import mage.view.CardView;
 import mage.view.PermanentView;
 
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -50,18 +53,29 @@ final class ExhibitionPosition {
         final UUID id;
         final String name;
         final int life;
-        final int library;
+        final List<CardView> library = new ArrayList<>();
+        final List<CardView> exile = new ArrayList<>();
+        final Set<UUID> faceDown = new HashSet<>();
         final boolean active;
         final List<CardView> hand = new ArrayList<>();
         final List<CardView> creatures = new ArrayList<>();
         final List<CardView> resources = new ArrayList<>();
         final List<CardView> graveyard = new ArrayList<>();
 
-        Side(Game game, Player player, List<Link> links) {
+        Side(Game game, Player player, List<Link> links, Map<UUID, CardView> prints) {
             id = player.getId();
             name = player.getName();
             life = player.getLife();
-            library = player.getLibrary().size();
+            // Keep each frame's order but reuse printed faces across this duel.
+            for (Card card : player.getLibrary().getCards(game)) {
+                library.add(prints.computeIfAbsent(card.getId(), key -> new CardView(card)));
+            }
+            for (Card card : game.getExile().getCardsOwned(game, id)) {
+                exile.add(new CardView(card));
+                if (card.isFaceDown(game)) {
+                    faceDown.add(card.getId());
+                }
+            }
             active = id.equals(game.getActivePlayerId());
             for (Card card : player.getHand().getCards(game)) {
                 hand.add(new CardView(card, game));
@@ -69,6 +83,7 @@ final class ExhibitionPosition {
             for (Card card : player.getGraveyard().getCards(game)) {
                 graveyard.add(new CardView(card));
             }
+            Collections.reverse(graveyard); // XMage stores the top card last.
             for (Permanent p : game.getBattlefield().getAllActivePermanents(id)) {
                 PermanentView view = new PermanentView(p, null, id, game);
                 (p.isCreature(game) ? creatures : resources).add(view);
@@ -105,7 +120,11 @@ final class ExhibitionPosition {
     final Side[] sides;
 
     ExhibitionPosition(Game game, Player[] players) {
-        sides = new Side[]{new Side(game, players[0], links), new Side(game, players[1], links)};
+        this(game, players, new HashMap<>());
+    }
+
+    ExhibitionPosition(Game game, Player[] players, Map<UUID, CardView> prints) {
+        sides = new Side[]{new Side(game, players[0], links, prints), new Side(game, players[1], links, prints)};
         for (CombatGroup group : game.getCombat().getGroups()) {
             for (UUID attacker : group.getAttackers()) {
                 links.add(new Link(attacker, group.getDefenderId(), Kind.ATTACK));

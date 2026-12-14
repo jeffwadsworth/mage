@@ -36,7 +36,21 @@ final class ExhibitionBoard extends JPanel {
     private final Map<UUID, Rectangle> bounds = new HashMap<>();
     private final Map<Rectangle, CardView> cards = new LinkedHashMap<>();
     private final Map<Rectangle, String> tips = new HashMap<>();
-    private final Map<Rectangle, Side> graves = new HashMap<>();
+    enum Zone {
+        LIBRARY("Library"), GRAVEYARD("Graveyard"), EXILE("Exile");
+
+        final String title;
+
+        Zone(String title) {
+            this.title = title;
+        }
+
+        List<CardView> cards(Side side) {
+            return this == LIBRARY ? side.library : this == GRAVEYARD ? side.graveyard : side.exile;
+        }
+    }
+
+    final JButton[][] zones = new JButton[2][Zone.values().length];
     private final Map<String, BufferedImage> images = new LinkedHashMap<String, BufferedImage>(128, .75f, true) {
         @Override
         protected boolean removeEldestEntry(Map.Entry<String, BufferedImage> eldest) {
@@ -90,6 +104,18 @@ final class ExhibitionBoard extends JPanel {
     ExhibitionBoard() {
         setBackground(new Color(0x0E1A23));
         setFont(new Font(Font.SANS_SERIF, Font.PLAIN, 12));
+        setLayout(null);
+        for (JButton[] seat : zones) {
+            for (Zone zone : Zone.values()) {
+                JButton button = new JButton(zone.title);
+                button.setMargin(new Insets(0, 2, 0, 2));
+                button.setFont(getFont().deriveFont(Font.BOLD, 12f));
+                button.setToolTipText("Inspect " + zone.title.toLowerCase() + " at this decision");
+                button.setVisible(false);
+                seat[zone.ordinal()] = button;
+                add(button);
+            }
+        }
         setToolTipText("");
         MouseAdapter mouse = new MouseAdapter() {
             @Override
@@ -104,36 +130,43 @@ final class ExhibitionBoard extends JPanel {
                 repaint();
             }
 
-            @Override
-            public void mouseClicked(MouseEvent e) {
-                for (Map.Entry<Rectangle, Side> entry : graves.entrySet()) {
-                    if (entry.getKey().contains(e.getPoint())) {
-                        showGraveyard(entry.getValue());
-                        break;
-                    }
-                }
-            }
         };
         addMouseMotionListener(mouse);
         addMouseListener(mouse);
     }
 
-    private void showGraveyard(Side side) {
-        JPanel pile = new JPanel(new GridLayout(0, 4, 6, 6));
-        for (CardView card : side.graveyard) {
-            JLabel label = new JLabel(card.getName(), new ImageIcon(image(card).getScaledInstance(147, 206, Image.SCALE_SMOOTH)), JLabel.CENTER);
-            label.setVerticalTextPosition(JLabel.BOTTOM);
-            label.setHorizontalTextPosition(JLabel.CENTER);
-            pile.add(label);
+    private int rowHeight() {
+        return Math.max(54, (getHeight() - 46) / 6);
+    }
+
+    @Override
+    public void doLayout() {
+        int height = rowHeight();
+        for (int seat = 0; seat < zones.length; seat++) {
+            int top = seat == 1 ? 0 : 3 * height + 46;
+            int y = top + (3 * height - 118) / 2 + 48;
+            for (JButton button : zones[seat]) {
+                button.setBounds(6, y, RAIL - 12, 22);
+                y += 24;
+            }
         }
-        JScrollPane scroll = new JScrollPane(pile);
-        scroll.setPreferredSize(new Dimension(720, 465));
-        JOptionPane.showMessageDialog(this, scroll, side.name + " / Graveyard", JOptionPane.PLAIN_MESSAGE);
     }
 
     void showPosition(ExhibitionPosition position, Preview preview) {
         animation.stop();
         this.position = position;
+        for (int seat = 0; seat < zones.length; seat++) {
+            for (Zone zone : Zone.values()) {
+                JButton button = zones[seat][zone.ordinal()];
+                button.setVisible(position != null);
+                if (position != null) {
+                    Side side = position.sides[seat];
+                    button.setText(zone.title + "  " + zone.cards(side).size());
+                    button.getAccessibleContext().setAccessibleName(side.name + " " + button.getText());
+                }
+            }
+        }
+        revalidate();
         this.preview = preview;
         repaint();
     }
@@ -148,7 +181,7 @@ final class ExhibitionBoard extends JPanel {
         return null;
     }
 
-    private BufferedImage image(CardView card) {
+    BufferedImage image(CardView card) {
         String key = card.getRenderSignature();
         BufferedImage cached = images.get(key);
         if (cached != null) {
@@ -187,7 +220,6 @@ final class ExhibitionBoard extends JPanel {
             cards.clear();
             bounds.clear();
             tips.clear();
-            graves.clear();
             if (position == null) {
                 g.setColor(MINT);
                 g.setFont(getFont().deriveFont(Font.BOLD, 22f));
@@ -197,7 +229,7 @@ final class ExhibitionBoard extends JPanel {
                 g.drawString("Start a duel to watch both hands and the battlefield.", 32, 91);
                 return;
             }
-            row = Math.max(54, (getHeight() - 46) / 6);
+            row = rowHeight();
             drawSide(g, position.sides[1], 0, true);
             drawSide(g, position.sides[0], 3 * row + 46, false);
             drawStack(g);
@@ -239,7 +271,7 @@ final class ExhibitionBoard extends JPanel {
         g.fillRect(0, hand, getWidth(), row);
         g.setColor(new Color(0x19413F));
         g.fillRect(0, front, getWidth(), row);
-        int y = top + row;
+        int y = top + (3 * row - 118) / 2 + 5;
         Rectangle plate = new Rectangle(6, y - 5, RAIL - 12, 48);
         g.setColor(new Color(0x0E1A23));
         g.fillRoundRect(plate.x, plate.y, plate.width, plate.height, 12, 12);
@@ -251,22 +283,16 @@ final class ExhibitionBoard extends JPanel {
         g.drawString(side.life + " life", 12, y + 36);
         g.setFont(getFont());
         g.setColor(ICE);
-        g.drawString("Deck  " + side.library, 12, y + 53);
-        Rectangle grave = new Rectangle(8, y + 56, 101, 19);
-        if (!side.graveyard.isEmpty()) {
-            graves.put(grave, side);
-            for (CardView card : side.graveyard) {
-                bounds.put(card.getId(), grave);
+        for (Zone zone : Zone.values()) {
+            Rectangle button = zones[far ? 1 : 0][zone.ordinal()].getBounds();
+            for (CardView card : zone.cards(side)) {
+                bounds.put(card.getId(), button);
             }
-            tips.put(grave, "Click to see the graveyard");
         }
-        g.setColor(MINT);
-        g.drawString("Graveyard  " + side.graveyard.size(), 12, y + 70);
-        g.setColor(ICE);
-        g.drawString("HAND   " + side.hand.size(), 12, hand + row / 2 + 4);
-        g.drawString("CREATURES", 12, front + row / 2 + 4);
+        g.drawString("HAND   " + side.hand.size(), 12, far ? top + 16 : top + 3 * row - 6);
+        g.drawString("CREATURES", 12, far ? top + 3 * row - 6 : top + 16);
         drawRow(g, side.hand, hand);
-        drawRow(g, side.resources, y);
+        drawRow(g, side.resources, top + row);
         drawRow(g, side.creatures, front);
     }
 

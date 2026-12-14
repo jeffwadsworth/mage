@@ -16,6 +16,8 @@ import mage.game.match.MatchPlayer;
 import mage.game.mulligan.MulliganType;
 import mage.game.permanent.Permanent;
 import mage.player.ai.AiAnalysis;
+import mage.player.ai.ComputerPlayer;
+import mage.player.ai.StrategicPlan;
 import mage.player.ai.ComputerPlayer7;
 import mage.player.ai.ComputerPlayerMCTS;
 import mage.players.Player;
@@ -45,7 +47,14 @@ final class ExhibitionDuel extends TwoPlayerDuel implements AiAnalysis {
         final int skill;
         final String deck;
 
+        final StrategicPlan strategy;
+
         Seat(boolean mad, int skill, String deck) {
+            this(mad, skill, deck, null);
+        }
+
+        Seat(boolean mad, int skill, String deck, StrategicPlan strategy) {
+            this.strategy = strategy;
             this.mad = mad;
             this.skill = skill;
             this.deck = deck;
@@ -139,7 +148,11 @@ final class ExhibitionDuel extends TwoPlayerDuel implements AiAnalysis {
         for (int i = 0; i < seats.length; i++) {
             Seat seat = i == 0 ? first : second;
             String prefix = i == 0 ? "A / " : "B / ";
-            Player bot = seat.mad ? new Mad(prefix + "MAD", seat.skill) : new Monte(prefix + "MC", seat.skill);
+            ComputerPlayer bot = seat.mad ? new Mad(prefix + "MAD", seat.skill) : new Monte(prefix + "MC", seat.skill);
+            bot.setStrategy(seat.strategy);
+            if (seat.strategy != null) {
+                log.append(prefix).append(seat.strategy).append('\n');
+            }
             Deck deck = seat.load();
             bot.setMatchPlayer(new MatchPlayer(bot, deck, match));
             bot.init(this);
@@ -206,6 +219,16 @@ final class ExhibitionDuel extends TwoPlayerDuel implements AiAnalysis {
     }
 
     private void snapshot(String title, String moves, boolean automatic) {
+        for (Player seat : seats) {
+            String line = ((ComputerPlayer) seat).takeProjection();
+            if (line != null) {
+                log.append(seat.getName()).append(" / ").append(line).append('\n');
+            }
+            String choices = ((ComputerPlayer) seat).takeChoiceNote();
+            if (choices != null) {
+                log.append(seat.getName()).append(" / ").append(choices).append('\n');
+            }
+        }
         String stack = getStack().stream().map(o -> o.getName()).collect(Collectors.joining(" / "));
         boolean scored = !moves.isEmpty() && before != null;
         emit(new Frame(title, new String[]{board(seats[0]), board(seats[1])},

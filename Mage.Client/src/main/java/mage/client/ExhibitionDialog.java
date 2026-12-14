@@ -3,6 +3,7 @@ package mage.client;
 import mage.client.ExhibitionBoard.Zone;
 import mage.client.ExhibitionPosition.Side;
 import mage.view.CardView;
+import mage.player.ai.StrategicPlan;
 import mage.util.ThreadUtils;
 import mage.util.XmageThreadFactory;
 
@@ -665,18 +666,51 @@ final class ExhibitionDialog extends JPanel {
         final JSpinner skill = new JSpinner(new SpinnerNumberModel(3, 1, 10, 1));
         final JComboBox<String> deck = new JComboBox<>(ExhibitionDuel.PRESETS);
         final JButton browse = new JButton("Open deck");
+        final JButton planning = new JButton("Plan...");
+        StrategicPlan plan;
+
+        private void configure() {
+            StrategicPlan initial = plan == null ? new StrategicPlan(2, 8, 10, 6, true, true) : plan;
+            JCheckBox enabled = new JCheckBox("Enable strategic search", plan != null);
+            JSpinner turns = new JSpinner(new SpinnerNumberModel(initial.turns, 1, 3, 1));
+            JSpinner actions = new JSpinner(new SpinnerNumberModel(initial.actions, 1, 12, 1));
+            JSpinner candidates = new JSpinner(new SpinnerNumberModel(initial.candidates, 1, 20, 1));
+            JSpinner seconds = new JSpinner(new SpinnerNumberModel(initial.seconds, 1, 15, 1));
+            JCheckBox resources = new JCheckBox("Evaluate linked cards and mana", initial.resources);
+            JCheckBox continuity = new JCheckBox("Prioritize searched cards", initial.continuity);
+            JPanel form = new JPanel(new GridLayout(0, 2, 8, 6));
+            for (JComponent field : new JComponent[]{enabled, new JLabel("Off uses original search"),
+                    new JLabel("Turns including this one"), turns, new JLabel("Voluntary actions"), actions,
+                    new JLabel("Library candidates"), candidates, new JLabel("Seconds per turn"), seconds,
+                    resources, continuity}) {
+                form.add(field);
+            }
+            if (JOptionPane.showConfirmDialog(this, form, "Planning / " + bot.getSelectedItem(),
+                    JOptionPane.OK_CANCEL_OPTION, JOptionPane.PLAIN_MESSAGE) == JOptionPane.OK_OPTION) {
+                plan = enabled.isSelected() ? new StrategicPlan((int) turns.getValue(), (int) actions.getValue(),
+                        (int) candidates.getValue(), (int) seconds.getValue(), resources.isSelected(),
+                        continuity.isSelected()) : null;
+                planning.setText(plan == null ? "Plan..." : plan.turns + "T...");
+                planning.setToolTipText(plan == null ? "Configure strategic search" : plan.toString());
+            }
+        }
 
         SeatPanel(String title, int index) {
-            super(new FlowLayout(FlowLayout.LEFT));
+            super(new FlowLayout(FlowLayout.LEFT, 3, 4));
             setBorder(BorderFactory.createTitledBorder(title));
             bot.setSelectedIndex(index);
             deck.setSelectedIndex(index);
-            deck.setPreferredSize(new Dimension(145, 26));
+            deck.setPreferredSize(new Dimension(118, 26));
             add(bot);
             add(new JLabel("Skill"));
             add(skill);
             add(deck);
             add(browse);
+            planning.setMargin(new Insets(3, 6, 3, 6));
+            planning.setToolTipText("Configure strategic search");
+            browse.setMargin(new Insets(3, 6, 3, 6));
+            add(planning);
+            planning.addActionListener(e -> configure());
             browse.addActionListener(e -> {
                 JFileChooser chooser = new JFileChooser(new File("sample-decks"));
                 if (chooser.showOpenDialog(this) == JFileChooser.APPROVE_OPTION) {
@@ -696,7 +730,7 @@ final class ExhibitionDialog extends JPanel {
 
         ExhibitionDuel.Seat read() {
             return new ExhibitionDuel.Seat(bot.getSelectedIndex() == 0, (Integer) skill.getValue(),
-                    (String) deck.getSelectedItem());
+                    (String) deck.getSelectedItem(), plan);
         }
     }
 }

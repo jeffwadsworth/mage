@@ -1,6 +1,10 @@
 package mage.client;
 
 import mage.abilities.common.PassAbility;
+import mage.cards.Card;
+import mage.cards.CardSetInfo;
+import mage.cards.basiclands.Swamp;
+import mage.constants.Rarity;
 import mage.constants.RangeOfInfluence;
 import mage.player.ai.AiAnalysis;
 import mage.player.ai.ComputerPlayer7;
@@ -159,6 +163,71 @@ public class ExhibitionDialogTest {
             panel.stop.doClick(0);
         });
         worker.get(5, TimeUnit.SECONDS);
+    }
+
+    private Card swamp(Player player) {
+        Card card = new Swamp(player.getId(), new CardSetInfo("Swamp", "M10", "238", Rarity.LAND));
+        duel.loadCards(Collections.singleton(card), player.getId());
+        return card;
+    }
+
+    @Test
+    public void zoneSnapshotsKeepOrderOwnerAndFaceDownState() {
+        duel = new ExhibitionDuel(frame -> fail());
+        Player a = new ComputerPlayer7("A", RangeOfInfluence.ALL, 1);
+        Player b = new ComputerPlayer7("B", RangeOfInfluence.ALL, 1);
+        Player[] seats = {a, b};
+        Card bottom = swamp(a);
+        Card top = swamp(a);
+        a.getLibrary().putOnTop(bottom, duel);
+        a.getLibrary().putOnTop(top, duel);
+        Card first = swamp(b);
+        Card last = swamp(b);
+        b.getGraveyard().add(first);
+        b.getGraveyard().add(last);
+        Card hidden = swamp(a);
+        duel.getExile().add(UUID.randomUUID(), "Delayed", hidden);
+        hidden.setFaceDown(true, duel);
+        duel.getExile().add(swamp(b));
+        ExhibitionPosition before = new ExhibitionPosition(duel, seats);
+        assertEquals(top.getId(), a.getLibrary().getFromTop(duel).getId());
+        a.getLibrary().removeFromTop(duel);
+        b.getGraveyard().clear();
+        hidden.setFaceDown(false, duel);
+        duel.getExile().removeCard(hidden);
+        ExhibitionPosition after = new ExhibitionPosition(duel, seats);
+        assertEquals(2, before.sides[0].library.size());
+        assertEquals(top.getId(), before.sides[0].library.get(0).getId());
+        assertEquals(bottom.getId(), after.sides[0].library.get(0).getId());
+        assertEquals(last.getId(), before.sides[1].graveyard.get(0).getId());
+        assertTrue(after.sides[1].graveyard.isEmpty());
+        assertEquals(1, before.sides[0].exile.size());
+        assertTrue(before.sides[0].faceDown.contains(hidden.getId()));
+        assertTrue(after.sides[0].exile.isEmpty());
+        assertEquals(1, after.sides[1].exile.size());
+    }
+
+    @Test
+    public void allSixButtonsOpenEvenEmptyZonesAndPause() throws Exception {
+        prepare();
+        SwingUtilities.invokeAndWait(() -> {
+            panel.pause.doClick(0);
+            panel.board.showPosition(position(), null);
+            panel.board.setSize(480, 370);
+            panel.board.doLayout();
+            for (javax.swing.JButton[] buttons : panel.board.zones) {
+                for (javax.swing.JButton button : buttons) {
+                    assertTrue(button.isVisible());
+                    assertTrue(panel.board.getBounds().contains(button.getBounds()));
+                    panel.views.setSelectedComponent(panel.board);
+                    button.doClick(0);
+                    assertSame(panel.zones, panel.views.getSelectedComponent());
+                    assertEquals("Resume", panel.pause.getText());
+                    assertEquals(0, panel.zones.list.getModel().getSize());
+                }
+            }
+            panel.stop.doClick(0);
+        });
     }
 
     private ExhibitionPosition position() {

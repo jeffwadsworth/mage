@@ -20,7 +20,9 @@ import mage.player.ai.ComputerPlayer7;
 import mage.player.ai.ComputerPlayerMCTS;
 import mage.players.Player;
 
+import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Map;
 import java.util.List;
 import java.util.UUID;
 import java.util.function.BooleanSupplier;
@@ -80,8 +82,19 @@ final class ExhibitionDuel extends TwoPlayerDuel implements AiAnalysis {
         final String moves;
         final String events;
         final boolean automatic;
+        final ExhibitionPosition before;
+        final ExhibitionPosition after;
+        final List<ExhibitionPosition.Preview> previews;
 
         Frame(String title, String[] boards, String stack, String moves, String events, boolean automatic) {
+            this(title, boards, stack, moves, events, automatic, null, null, Collections.emptyList());
+        }
+
+        Frame(String title, String[] boards, String stack, String moves, String events, boolean automatic,
+              ExhibitionPosition before, ExhibitionPosition after, List<ExhibitionPosition.Preview> previews) {
+            this.before = before;
+            this.after = after;
+            this.previews = previews;
             this.title = title;
             this.boards = boards;
             this.stack = stack;
@@ -99,6 +112,9 @@ final class ExhibitionDuel extends TwoPlayerDuel implements AiAnalysis {
     private final transient Consumer<Frame> output;
     private final StringBuilder log = new StringBuilder();
     private List<String> scores = Collections.emptyList();
+    private final List<ExhibitionPosition.Preview> candidates = new ArrayList<>();
+    private ExhibitionPosition before;
+    private long snapshotNanos;
     private final Player[] seats = new Player[2];
     private volatile boolean stopped;
 
@@ -141,6 +157,19 @@ final class ExhibitionDuel extends TwoPlayerDuel implements AiAnalysis {
     @Override
     public void evaluated(List<String> rows) {
         scores = rows;
+        // Capture before the chosen move leaves the hand or changes combat.
+        long start = System.nanoTime();
+        before = new ExhibitionPosition(this, seats);
+        snapshotNanos = System.nanoTime() - start;
+    }
+
+    int candidateCount() {
+        return candidates.size();
+    }
+
+    @Override
+    public void candidate(Map<UUID, List<UUID>> assignments) {
+        candidates.add(new ExhibitionPosition.Preview(assignments));
     }
 
     @Override
@@ -174,8 +203,11 @@ final class ExhibitionDuel extends TwoPlayerDuel implements AiAnalysis {
 
     private void snapshot(String title, String moves, boolean automatic) {
         String stack = getStack().stream().map(o -> o.getName()).collect(Collectors.joining(" / "));
+        boolean scored = !moves.isEmpty() && before != null;
         emit(new Frame(title, new String[]{board(seats[0]), board(seats[1])},
-                stack.isEmpty() ? "Empty stack" : "Stack / " + stack, moves, log.toString(), automatic));
+                stack.isEmpty() ? "Empty stack" : "Stack / " + stack, moves, log.toString(), automatic,
+                scored ? before : null, new ExhibitionPosition(this, seats),
+                scored ? new ArrayList<>(candidates) : Collections.emptyList()));
         log.setLength(0);
     }
 
@@ -189,9 +221,12 @@ final class ExhibitionDuel extends TwoPlayerDuel implements AiAnalysis {
             return false;
         }
         scores = Collections.emptyList();
+        candidates.clear();
+        before = null;
+        snapshotNanos = 0;
         long start = System.nanoTime();
         boolean acted = action.getAsBoolean();
-        long ms = (System.nanoTime() - start) / 1_000_000;
+        long ms = (System.nanoTime() - start - snapshotNanos) / 1_000_000;
         boolean pass = !acted && kind.equals("Priority");
         String title = "T" + getTurnNum() + "  " + getTurnStepType() + "  /  " + player.getName()
                 + "  /  " + (pass ? "Pass" : kind) + "  /  " + ms + " ms";

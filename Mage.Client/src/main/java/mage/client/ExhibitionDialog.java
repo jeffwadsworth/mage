@@ -6,20 +6,31 @@ import mage.util.XmageThreadFactory;
 import javax.swing.*;
 import javax.swing.border.EmptyBorder;
 import java.awt.*;
+import java.awt.event.MouseAdapter;
+import java.awt.event.MouseEvent;
 import java.awt.event.WindowAdapter;
 import java.awt.event.WindowEvent;
 import java.io.File;
 import java.util.concurrent.Semaphore;
 
-/** Controls and history stay on the EDT. Only immutable text crosses from the game thread. */
+/** Controls and history stay on the EDT. The game thread publishes detached position snapshots. */
 final class ExhibitionDialog extends JPanel {
     static final XmageThreadFactory GAME_THREADS = new XmageThreadFactory(ThreadUtils.THREAD_PREFIX_GAME + " exhibition");
     private final SeatPanel first = new SeatPanel("A plays first", 0);
     private final SeatPanel second = new SeatPanel("B draws first", 1);
     final JButton start = new JButton("Start game");
     final JButton pause = new JButton("Pause");
+    final JButton back = new JButton("Back");
+    final JButton replay = new JButton("Replay");
+    final JButton latest = new JButton("Latest");
+    final ExhibitionBoard board = new ExhibitionBoard();
+    private final JTabbedPane views = new JTabbedPane();
+    private final JTextArea[] options = new JTextArea[5];
+    private final JLabel caption = new JLabel("  Top 5   /   Hover a move to preview");
+    private final Timer playback = new Timer(900, e -> replayNext());
     final JButton step = new JButton("Step");
     final JButton stop = new JButton("Stop");
+    private final JCheckBox sounds = new JCheckBox("Sound");
     private final JCheckBox skip = new JCheckBox("Skip idle passes", true);
     private final JComboBox<String> speed = new JComboBox<>(new String[]{"Slow", "Normal", "Fast", "Instant"});
     private final JLabel status = new JLabel("Choose a preset or open a deck file for each seat.");
@@ -49,7 +60,8 @@ final class ExhibitionDialog extends JPanel {
             }
         });
         Dimension screen = Toolkit.getDefaultToolkit().getScreenSize();
-        window.setSize(Math.min(1330, screen.width - 40), Math.min(850, screen.height - 80));
+        window.setMinimumSize(new Dimension(Math.min(1050, screen.width - 40), Math.min(640, screen.height - 80)));
+        window.setSize(Math.min(1600, screen.width - 40), Math.min(1050, screen.height - 80));
         window.setLocationRelativeTo(owner);
         window.setVisible(true);
     }
@@ -57,6 +69,11 @@ final class ExhibitionDialog extends JPanel {
     ExhibitionDialog() {
         super(new BorderLayout(10, 10));
         setBorder(new EmptyBorder(12, 12, 12, 12));
+        back.setToolTipText("Review the previous decision");
+        step.setToolTipText("Advance one decision, including passes");
+        replay.setToolTipText("Play recorded decisions from here, or restart from the last entry");
+        latest.setToolTipText("Jump to the latest recorded decision");
+        sounds.setToolTipText("Play XMage attack, block and stack sounds during forward play");
         JPanel setup = new JPanel(new GridLayout(1, 2, 12, 0));
         setup.add(first);
         setup.add(second);
@@ -64,7 +81,7 @@ final class ExhibitionDialog extends JPanel {
         header.add(setup, BorderLayout.NORTH);
         JPanel controls = new JPanel(new FlowLayout(FlowLayout.LEFT));
         speed.setSelectedIndex(1);
-        for (JComponent control : new JComponent[]{start, pause, step, stop, speed, skip}) {
+        for (JComponent control : new JComponent[]{start, pause, back, step, replay, latest, stop, speed, skip, sounds}) {
             controls.add(control);
         }
         header.add(controls, BorderLayout.CENTER);
@@ -78,27 +95,103 @@ final class ExhibitionDialog extends JPanel {
         table.add(boards, BorderLayout.CENTER);
         stack.setRows(2);
         table.add(new JScrollPane(stack), BorderLayout.SOUTH);
-        JPanel analysis = new JPanel(new GridLayout(2, 1, 0, 6));
-        analysis.add(scroll(moves, "Top 5    /    MAD estimates or Monte Carlo sample means"));
-        analysis.add(scroll(events, "Game log    /    Latest events through this decision"));
-        JSplitPane board = split(JSplitPane.VERTICAL_SPLIT, table, analysis, 0.54);
+        table.add(scroll(moves, "Top five moves"), BorderLayout.NORTH);
+        moves.setRows(6);
+        views.addTab("Battlefield", board);
+        views.setToolTipTextAt(0, "Hover a card to enlarge it. Click a graveyard to inspect its cards.");
+        board.setMinimumSize(new Dimension(480, 370));
+        views.addTab("Text view", table);
+        JPanel analysis = new JPanel(new BorderLayout(0, 4));
+        JPanel rows = new JPanel(new GridLayout(5, 1, 0, 2));
+        for (int i = 0; i < options.length; i++) {
+            int index = i;
+            JTextArea option = area();
+            option.setFont(new Font(Font.SANS_SERIF, Font.PLAIN, 13));
+            option.setMargin(new Insets(3, 7, 3, 7));
+            option.setRows(2);
+            option.setColumns(25);
+            option.setBackground(new Color(i == 0 ? 0x15564E : 0x1B303F));
+            option.addMouseListener(new MouseAdapter() {
+                @Override
+                public void mouseEntered(MouseEvent e) {
+                    preview(index);
+                }
+
+                @Override
+                public void mouseExited(MouseEvent e) {
+                    preview(-1);
+                }
+            });
+            options[i] = option;
+            rows.add(option);
+        }
+        analysis.add(caption, BorderLayout.NORTH);
+        analysis.add(rows, BorderLayout.CENTER);
+        JTabbedPane review = new JTabbedPane();
+        review.addTab("Decisions", new JScrollPane(history));
+        review.addTab("Game log", new JScrollPane(events));
+        JPanel sidebar = new JPanel(new BorderLayout(0, 8));
+        sidebar.add(analysis, BorderLayout.NORTH);
+        sidebar.add(review, BorderLayout.CENTER);
+        JLabel legend = new JLabel("<html><b style='color:#bc4837'>Attack</b> &nbsp; "
+                + "<b style='color:#336fc1'>Block</b> &nbsp; <b style='color:#98489b'>Target</b>"
+                + " &nbsp; <b style='color:#227762'>Attached</b> &nbsp; <b style='color:#ad7500'>Preview</b></html>");
+        legend.setOpaque(true);
+        legend.setBackground(new Color(0xEFF4F6));
+        legend.setBorder(new EmptyBorder(4, 6, 4, 6));
+        sidebar.add(legend, BorderLayout.SOUTH);
         history.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
         history.setFixedCellHeight(26);
         history.addListSelectionListener(e -> {
             if (!e.getValueIsAdjusting() && history.getSelectedValue() != null) {
-                if (!following && game != null) {
-                    pause(true);
+                if (!following) {
+                    stopReplay();
+                    if (game != null) {
+                        pause(true);
+                    }
                 }
                 display(history.getSelectedValue());
             }
         });
-        add(split(JSplitPane.HORIZONTAL_SPLIT, board, scroll(history, "Decision history    /    Select to review"), 0.70));
+        add(split(JSplitPane.HORIZONTAL_SPLIT, views, sidebar, 0.69));
+        playback.setRepeats(false);
+        back.addActionListener(e -> {
+            stopReplay();
+            if (game != null) {
+                pause(true);
+            }
+            select(Math.max(0, history.getSelectedIndex() - 1));
+        });
+        latest.addActionListener(e -> {
+            stopReplay();
+            select(frames.size() - 1);
+        });
+        replay.addActionListener(e -> {
+            if (playback.isRunning()) {
+                stopReplay();
+            } else {
+                if (game != null) {
+                    pause(true);
+                }
+                if (history.getSelectedIndex() == frames.size() - 1) {
+                    select(0);
+                }
+                replay.setText("Pause replay");
+                schedule(playback, history.getSelectedValue());
+            }
+        });
         timer.setRepeats(false);
         start.addActionListener(e -> launch());
-        pause.addActionListener(e -> pause(!paused));
+        pause.addActionListener(e -> {
+            stopReplay();
+            pause(!paused);
+        });
         step.addActionListener(e -> {
+            stopReplay();
             if (history.getSelectedIndex() + 1 < frames.size()) {
-                pause(true);
+                if (game != null) {
+                    pause(true);
+                }
                 select(history.getSelectedIndex() + 1);
             } else if (waiting) {
                 pause(true);
@@ -107,6 +200,48 @@ final class ExhibitionDialog extends JPanel {
         });
         stop.addActionListener(e -> cancel());
         running(false);
+    }
+
+    private void schedule(Timer clock, ExhibitionDuel.Frame frame) {
+        int delay = skip.isSelected() && frame.automatic ? 0 : new int[]{2200, 900, 250, 0}[speed.getSelectedIndex()];
+        clock.setInitialDelay(delay);
+        clock.restart();
+    }
+
+    private void stopReplay() {
+        playback.stop();
+        replay.setText("Replay");
+    }
+
+    void replayNext() {
+        int next = history.getSelectedIndex() + 1;
+        if (next < frames.size()) {
+            select(next);
+        }
+        if (next + 1 < frames.size()) {
+            schedule(playback, history.getSelectedValue());
+        } else {
+            stopReplay();
+        }
+    }
+
+    void preview(int index) {
+        ExhibitionDuel.Frame frame = history.getSelectedValue();
+        if (frame == null) {
+            return;
+        }
+        boolean show = index >= 0 && index < frame.previews.size() && frame.before != null;
+        if (show) {
+            stopReplay();
+            if (game != null) {
+                pause(true);
+            }
+            caption.setText("  Preview " + (index + 1) + "   /   Position before move");
+            board.showPosition(frame.before, frame.previews.get(index));
+        } else {
+            caption.setText("  Top 5   /   Hover a move to preview");
+            board.showPosition(frame.after, null);
+        }
     }
 
     private static JSplitPane split(int direction, Component a, Component b, double ratio) {
@@ -138,6 +273,15 @@ final class ExhibitionDialog extends JPanel {
 
     private void display(ExhibitionDuel.Frame frame) {
         status.setText(frame.title);
+        preview(-1);
+        String[] lines = frame.moves.split("\n");
+        for (int i = 0; i < options.length; i++) {
+            String line = i < lines.length ? lines[i].trim() : "";
+            options[i].setText(line);
+            options[i].setCaretPosition(0);
+            options[i].setToolTipText(line.isEmpty() ? null : line);
+        }
+        navigation();
         left.setText(frame.boards[0]);
         right.setText(frame.boards[1]);
         moves.setText(frame.moves);
@@ -154,10 +298,22 @@ final class ExhibitionDialog extends JPanel {
     }
 
     private void select(int index) {
+        int previous = history.getSelectedIndex();
         following = true;
         history.setSelectedIndex(index);
         history.ensureIndexIsVisible(index);
         following = false;
+        if (previous >= 0 && index == previous + 1 && speed.getSelectedIndex() != 3) {
+            board.transition(frames.get(previous).after, frames.get(index).after, sounds.isSelected());
+        }
+    }
+
+    private void navigation() {
+        int i = history.getSelectedIndex();
+        back.setEnabled(i > 0);
+        latest.setEnabled(i >= 0 && i < frames.size() - 1);
+        replay.setEnabled(frames.size() > 1);
+        step.setEnabled(latest.isEnabled() || waiting);
     }
 
     private void running(boolean active) {
@@ -166,14 +322,14 @@ final class ExhibitionDialog extends JPanel {
         start.setEnabled(!active);
         pause.setEnabled(active);
         stop.setEnabled(active);
-        step.setEnabled(active || !frames.isEmpty());
+        navigation();
     }
 
     private void pause(boolean value) {
         paused = value;
         timer.stop();
         pause.setText(value ? "Resume" : "Pause");
-        if (!paused && waiting) {
+        if (!paused && !frames.isEmpty()) {
             select(frames.size() - 1);
             advance();
         }
@@ -182,11 +338,13 @@ final class ExhibitionDialog extends JPanel {
     private void advance() {
         if (waiting) {
             waiting = false;
+            navigation();
             gate.release();
         }
     }
 
     private void cancel() {
+        stopReplay();
         if (game != null) {
             game.stopWatching();
             timer.stop();
@@ -214,7 +372,14 @@ final class ExhibitionDialog extends JPanel {
     }
 
     ExhibitionDuel prepare() {
+        stopReplay();
         frames.clear();
+        board.showPosition(null, null);
+        caption.setText("  Top 5   /   Hover a move to preview");
+        for (JTextArea option : options) {
+            option.setText("");
+            option.setToolTipText(null);
+        }
         waiting = false;
         for (JTextArea area : new JTextArea[]{left, right, moves, events, stack}) {
             area.setText("");
@@ -242,12 +407,11 @@ final class ExhibitionDialog extends JPanel {
             select(frames.size() - 1);
         }
         waiting = true;
+        navigation();
         if (frame.title.startsWith("Game over")) {
             advance();
         } else if (!paused) {
-            int delay = skip.isSelected() && frame.automatic ? 0 : new int[]{2200, 900, 250, 0}[speed.getSelectedIndex()];
-            timer.setInitialDelay(delay);
-            timer.restart();
+            schedule(timer, frame);
         }
     }
 

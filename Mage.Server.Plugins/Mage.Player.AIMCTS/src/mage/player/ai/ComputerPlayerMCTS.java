@@ -26,6 +26,13 @@ public class ComputerPlayerMCTS extends ComputerPlayer {
     }
 
     @Override
+    public int announceX(int min, int max, String message, Game game, Ability source, boolean mana) {
+        Integer planned = mana ? null : PriorityNextAction.payment(source);
+        return planned == null ? super.announceX(min, max, message, game, source, mana)
+                : Math.max(min, Math.min(max, planned));
+    }
+
+    @Override
     public ComputerPlayerMCTS copy() {
         return new ComputerPlayerMCTS(this);
     }

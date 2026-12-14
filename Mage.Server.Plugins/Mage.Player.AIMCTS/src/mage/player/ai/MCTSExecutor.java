@@ -1,5 +1,6 @@
 package mage.player.ai;
 
+import mage.abilities.effects.common.ReturnToHandTargetEffect;
 import mage.cards.Card;
 import mage.constants.Zone;
 import mage.game.Game;
@@ -50,6 +51,11 @@ final class MCTSExecutor {
         if (moves.size() <= 1) {
             return moves.isEmpty() ? null : moves.get(0);
         }
+        // Measure pass before risking a scarce resource, even under a short deadline.
+        if (moves.stream().anyMatch(MCTSExecutor::costly)) {
+            moves.sort(java.util.Comparator.comparing(MCTSNodeNextAction::isPass).reversed());
+        }
+        int startingLife = live.getPlayer(actor).getLife();
         for (int i = 0; i < iterations && !moves.isEmpty() && !expired(); i++) {
             Game sim = i == 0 ? initial : sample(live);
             MCTSNodeNextAction move = root.select(moves, true);
@@ -61,6 +67,12 @@ final class MCTSExecutor {
                 moves.remove(move);
                 continue;
             }
+            boolean paidLife = costly(move) && current.getLife() < startingLife;
+            if (paidLife && current.getLife() <= 0) {
+                moves.remove(move);
+                continue;
+            }
+            boolean critical = paidLife && current.getLife() <= 3;
             if (decision == NextAction.SELECT_BLOCKERS
                     && (!sim.getCombat().checkBlockRestrictions(current, sim)
                     || !sim.getCombat().checkBlockRequirementsAfter(current, current, sim)
@@ -72,7 +84,14 @@ final class MCTSExecutor {
             // declaration instead of running the beginning of combat twice.
             sim.pause();
             sim.resume();
-            cursor.backpropagate(evaluate(sim));
+            double reward = evaluate(sim);
+            // Require a demonstrated win to spend the last few points of life.
+            cursor.backpropagate(critical && reward < 1 ? 0 : reward);
+        }
+        MCTSNodeNextAction pass = moves.stream().filter(MCTSNodeNextAction::isPass).findFirst().orElse(null);
+        if (pass != null) {
+            MCTSNode baseline = root.child(pass.key);
+            moves.removeIf(move -> costly(move) && !worthPayment(root.child(move.key), baseline));
         }
         MCTSNodeNextAction selected = root.best(moves);
         if (live instanceof AiAnalysis && selected != null) {
@@ -89,6 +108,15 @@ final class MCTSExecutor {
             return choice;
         }
         return selected;
+    }
+
+    private static boolean costly(MCTSNodeNextAction move) {
+        return move instanceof PriorityNextAction && ((PriorityNextAction) move).spendsResources();
+    }
+
+    static boolean worthPayment(MCTSNode payment, MCTSNode pass) {
+        return pass.visits() > 0 && payment.visits() > 0 && payment.mean() > pass.mean()
+                && (payment.mean() == 1 || payment.mean() - pass.mean() >= 0.01);
     }
 
     private Game sample(Game live) {
@@ -146,6 +174,11 @@ final class MCTSExecutor {
         if (moves.size() == 1) {
             move = moves.get(0);
         } else if (rollout) {
+            // Randomly burning the remaining hand or life in a rollout makes even
+            // passing look dangerous. Leave such commitments to tree selection.
+            if (decision == NextAction.PRIORITY) {
+                moves.removeIf(MCTSExecutor::costly);
+            }
             move = moves.get(RandomUtil.nextInt(moves.size()));
         } else {
             move = cursor.select(moves, actor.equals(player.getId()));
@@ -179,7 +212,17 @@ final class MCTSExecutor {
     }
 
     private static double position(Player player, Game game) {
-        double score = player.getLife() + 0.75 * player.getHand().size();
+        // Credit delayed cards only up to the available hand space.
+        long due = game.getState().getDelayed().stream()
+                .filter(d -> player.getId().equals(d.getControllerId())
+                        && d.getEffects().stream().anyMatch(ReturnToHandTargetEffect.class::isInstance))
+                .count();
+        int hand = player.getHand().size();
+        long cards = hand + Math.min(due, Math.max(0, player.getMaxHandSize() - hand));
+        // Refilling an empty hand is worth more than stockpiling extra cards.
+        // Reduce that premium gradually as the player runs out of life.
+        double premium = 0.8 * Math.min(1.0, Math.max(0, player.getLife() - 4) / 6.0);
+        double score = player.getLife() + 0.75 * cards + premium * Math.min(3, cards);
         for (Permanent permanent : game.getBattlefield().getAllActivePermanents(player.getId())) {
             if (permanent.isCreature(game)) {
                 score += 1 + 0.6 * permanent.getPower().getValue() + 0.4 * permanent.getToughness().getValue();

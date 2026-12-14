@@ -1,5 +1,8 @@
 package mage.client;
 
+import mage.util.ThreadUtils;
+import mage.util.XmageThreadFactory;
+
 import javax.swing.*;
 import javax.swing.border.EmptyBorder;
 import java.awt.*;
@@ -10,6 +13,7 @@ import java.util.concurrent.Semaphore;
 
 /** Controls and history stay on the EDT. Only immutable text crosses from the game thread. */
 final class ExhibitionDialog extends JPanel {
+    static final XmageThreadFactory GAME_THREADS = new XmageThreadFactory(ThreadUtils.THREAD_PREFIX_GAME + " exhibition");
     private final SeatPanel first = new SeatPanel("A plays first", 0);
     private final SeatPanel second = new SeatPanel("B draws first", 1);
     final JButton start = new JButton("Start game");
@@ -198,15 +202,14 @@ final class ExhibitionDialog extends JPanel {
         ExhibitionDuel.Seat a = first.read();
         ExhibitionDuel.Seat b = second.read();
         ExhibitionDuel session = prepare();
-        Thread worker = new Thread(() -> {
+        Thread worker = GAME_THREADS.newThread(() -> {
             try {
                 session.play(a, b);
                 SwingUtilities.invokeLater(() -> finish(session, null));
             } catch (Exception ex) {
                 SwingUtilities.invokeLater(() -> finish(session, ex));
             }
-        }, "XMage local exhibition");
-        worker.setDaemon(true);
+        });
         worker.start();
     }
 

@@ -1,49 +1,41 @@
 package mage.player.ai;
 
+import mage.Mana;
 import mage.abilities.Ability;
 import mage.abilities.ActivatedAbility;
-import mage.abilities.SpellAbility;
 import mage.abilities.common.PassAbility;
-import mage.abilities.costs.mana.GenericManaCost;
+import mage.abilities.costs.mana.ManaCost;
+import mage.abilities.costs.mana.VariableManaCost;
+import mage.constants.AbilityType;
 import mage.game.Game;
-import mage.game.permanent.Permanent;
 import mage.players.Player;
 import mage.players.PlayerImpl;
-import org.apache.log4j.Logger;
 
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 
-/**
- * AI: server side bot with monte carlo logic (experimental, the latest version)
- * <p>
- * Simple implementation for random play, outdate and do not support,
- * see <a href="https://github.com/magefree/mage/issues/7075">more details here</a>
- *
- * @author BetaSteward_at_googlemail.com
- */
+import static mage.player.ai.MCTSNextActionFactory.MAX_ACTIONS;
+
+/** Simulation player and legal move generator. */
 public class MCTSPlayer extends ComputerPlayer {
-
-    private static final Logger logger = Logger.getLogger(MCTSPlayer.class);
-
-    private NextAction nextAction;
-
     public enum NextAction {
         PRIORITY, SELECT_ATTACKERS, SELECT_BLOCKERS
     }
+
+    private NextAction nextAction;
 
     public MCTSPlayer(UUID id) {
         super(id);
     }
 
-    public MCTSPlayer(final PlayerImpl player) {
+    public MCTSPlayer(PlayerImpl player) {
         super(player);
     }
 
-    public MCTSPlayer(final MCTSPlayer player) {
+    public MCTSPlayer(MCTSPlayer player) {
         super(player);
-        this.nextAction = player.nextAction;
+        nextAction = player.nextAction;
     }
 
     @Override
@@ -51,7 +43,7 @@ public class MCTSPlayer extends ComputerPlayer {
         if (!(player instanceof MCTSPlayer)) {
             throw new IllegalArgumentException("Wrong code usage: can't restore from player class " + player.getClass().getSimpleName());
         }
-        this.nextAction = ((MCTSPlayer) player).nextAction;
+        nextAction = ((MCTSPlayer) player).nextAction;
         super.restore(player);
     }
 
@@ -60,149 +52,69 @@ public class MCTSPlayer extends ComputerPlayer {
         return new MCTSPlayer(this);
     }
 
-    protected List<ActivatedAbility> getPlayableAbilities(Game game) {
-        List<ActivatedAbility> playables = getPlayable(game, true);
-        playables.add(new PassAbility());
-        return playables;
-    }
-
-    public List<Ability> getPlayableOptions(Game game) {
-        List<Ability> all = new ArrayList<>();
-        List<ActivatedAbility> playables = getPlayableAbilities(game);
-        for (ActivatedAbility ability : playables) {
-            List<Ability> options = game.getPlayer(playerId).getPlayableOptions(ability, game);
-            if (options.isEmpty()) {
-                if (!ability.getManaCosts().getVariableCosts().isEmpty()) {
-                    simulateVariableCosts(ability, all, game);
-                } else {
-                    all.add(ability);
-                }
-            } else {
-                for (Ability option : options) {
-                    if (!ability.getManaCosts().getVariableCosts().isEmpty()) {
-                        simulateVariableCosts(option, all, game);
-                    } else {
-                        all.add(option);
-                    }
-                }
-            }
-        }
-        return all;
-    }
-
-    protected void simulateVariableCosts(Ability ability, List<Ability> options, Game game) {
-        int numAvailable = getAvailableManaProducers(game).size() - ability.getManaCosts().manaValue();
-        int start = 0;
-        if (!(ability instanceof SpellAbility)) {
-            //only use x=0 on spell abilities
-            if (numAvailable == 0)
-                return;
-            else
-                start = 1;
-        }
-        for (int i = start; i < numAvailable; i++) {
-            Ability newAbility = ability.copy();
-            newAbility.addManaCostsToPay(new GenericManaCost(i));
-            options.add(newAbility);
-        }
-    }
-
-    public List<List<UUID>> getAttacks(Game game) {
-        List<List<UUID>> engagements = new ArrayList<>();
-        List<Permanent> attackersList = super.getAvailableAttackers(game);
-        //use binary digits to calculate powerset of attackers
-        int powerElements = (int) Math.pow(2, attackersList.size());
-        StringBuilder binary = new StringBuilder();
-        for (int i = powerElements - 1; i >= 0; i--) {
-            binary.setLength(0);
-            binary.append(Integer.toBinaryString(i));
-            while (binary.length() < attackersList.size()) {
-                binary.insert(0, '0');
-            }
-            List<UUID> engagement = new ArrayList<>();
-            for (int j = 0; j < attackersList.size(); j++) {
-                if (binary.charAt(j) == '1') {
-                    engagement.add(attackersList.get(j).getId());
-                }
-            }
-            engagements.add(engagement);
-        }
-        return engagements;
-    }
-
-    public List<List<List<UUID>>> getBlocks(Game game) {
-        List<List<List<UUID>>> engagements = new ArrayList<>();
-        int numGroups = game.getCombat().getGroups().size();
-        if (numGroups == 0) {
-            return engagements;
-        }
-
-        //add a node with no blockers
-        List<List<UUID>> engagement = new ArrayList<>();
-        for (int i = 0; i < numGroups; i++) {
-            engagement.add(new ArrayList<UUID>());
-        }
-        engagements.add(engagement);
-
-        List<Permanent> blockers = getAvailableBlockers(game);
-        addBlocker(game, engagement, blockers, engagements);
-
-        return engagements;
-    }
-
-    private List<List<UUID>> copyEngagement(List<List<UUID>> engagement) {
-        List<List<UUID>> newEngagement = new ArrayList<>();
-        for (List<UUID> group : engagement) {
-            newEngagement.add(new ArrayList<>(group));
-        }
-        return newEngagement;
-    }
-
-    protected void addBlocker(Game game, List<List<UUID>> engagement, List<Permanent> blockers, List<List<List<UUID>>> engagements) {
-        if (blockers.isEmpty())
-            return;
-        int numGroups = game.getCombat().getGroups().size();
-        //try to block each attacker with each potential blocker
-        Permanent blocker = blockers.get(0);
-//        if (logger.isDebugEnabled())
-//            logger.debug("simulating -- block:" + blocker);
-        List<Permanent> remaining = remove(blockers, blocker);
-        for (int i = 0; i < numGroups; i++) {
-            if (game.getCombat().getGroups().get(i).canBlock(blocker, game)) {
-                List<List<UUID>> newEngagement = copyEngagement(engagement);
-                newEngagement.get(i).add(blocker.getId());
-                engagements.add(newEngagement);
-//                    logger.debug("simulating -- found redundant block combination");
-                addBlocker(game, newEngagement, remaining, engagements);  // and recurse minus the used blocker
-            }
-        }
-        addBlocker(game, engagement, remaining, engagements);
-    }
-
     public NextAction getNextAction() {
         return nextAction;
     }
 
     public void setNextAction(NextAction action) {
-        this.nextAction = action;
+        nextAction = action;
     }
 
-    @Override
-    public boolean priority(Game game) {
-        game.pause();
-        nextAction = NextAction.PRIORITY;
-        return false;
+    public List<Ability> getPlayableOptions(Game game) {
+        List<Ability> result = new ArrayList<>();
+        for (ActivatedAbility original : getPlayable(game, true)) {
+            // The regular computer player's payment routine activates mana sources.
+            if (original.getAbilityType() == AbilityType.ACTIVATED_MANA) {
+                continue;
+            }
+            Ability ability = original.copy();
+            if (ability.getManaCostsToPay().getVariableCosts().isEmpty()) {
+                addOptions(ability, game, result);
+            } else {
+                simulateVariableCosts(ability, result, game);
+            }
+            if (result.size() >= MAX_ACTIONS - 1) {
+                break;
+            }
+        }
+        result.add(new PassAbility());
+        return result;
     }
 
-    @Override
-    public void selectAttackers(Game game, UUID attackingPlayerId) {
-        game.pause();
-        nextAction = NextAction.SELECT_ATTACKERS;
+    private void addOptions(Ability ability, Game game, List<Ability> result) {
+        List<Ability> options = getPlayableOptions(ability, game);
+        if (options.isEmpty()) {
+            if (ability.canChooseTarget(game, playerId)) {
+                result.add(ability);
+            }
+        } else {
+            result.addAll(options.subList(0, Math.min(options.size(), MAX_ACTIONS - 1 - result.size())));
+        }
     }
 
-    @Override
-    public void selectBlockers(Ability source, Game game, UUID defendingPlayerId) {
-        game.pause();
-        nextAction = NextAction.SELECT_BLOCKERS;
+    protected void simulateVariableCosts(Ability ability, List<Ability> result, Game game) {
+        int mana = getManaAvailable(game).stream().mapToInt(Mana::count).max().orElse(0);
+        for (ManaCost cost : ability.getManaCostsToPay()) {
+            if (!(cost instanceof VariableManaCost) || cost.isPaid()) {
+                continue;
+            }
+            VariableManaCost variable = (VariableManaCost) cost;
+            int instances = Math.max(1, variable.getXInstancesCount());
+            int available = mana - ability.getManaCostsToPay().manaValue() + variable.getReducedBy();
+            int max = Math.min(variable.getMaxX(), available / instances);
+            for (int x = max; x >= variable.getMinX() && result.size() < MAX_ACTIONS - 1
+                    && max - x < MAX_ACTIONS; x--) {
+                Ability option = ability.copy();
+                int payment = Math.max(0, x * instances - variable.getReducedBy());
+                // Announce X before enumerating targets. The engine adds and
+                // pays the actual cost during activation, including reductions.
+                option.setCostsTag("X", x);
+                option.getManaCostsToPay().setX(x, payment);
+                option.adjustTargets(game);
+                addOptions(option, game, result);
+            }
+            return;
+        }
+        addOptions(ability, game, result);
     }
 }

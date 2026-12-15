@@ -56,6 +56,11 @@ final class SelectBlockersNextAction extends MCTSNodeNextAction {
     }
 
     @Override
+    String describe(Game game) {
+        return AiAnalysis.describe(game, blocks, false);
+    }
+
+    @Override
     boolean apply(Player player, Game game) {
         for (Map.Entry<UUID, List<UUID>> pair : blocks.entrySet()) {
             for (UUID attacker : pair.getValue()) {

@@ -35,6 +35,11 @@ final class SelectAttackersNextAction extends MCTSNodeNextAction {
     }
 
     @Override
+    String describe(Game game) {
+        return AiAnalysis.describe(game, attacks, true);
+    }
+
+    @Override
     boolean apply(Player player, Game game) {
         for (Map.Entry<UUID, List<UUID>> pair : attacks.entrySet()) {
             player.declareAttacker(pair.getKey(), pair.getValue().get(0), game, false);

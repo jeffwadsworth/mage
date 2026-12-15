@@ -13,6 +13,10 @@ abstract class MCTSNodeNextAction {
         key = actor + "/" + decision;
     }
 
+    String describe(Game game) {
+        return key;
+    }
+
     abstract boolean apply(Player player, Game game);
 
     boolean isPass() {

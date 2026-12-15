@@ -1,7 +1,6 @@
 package mage.player.ai;
 
-import mage.cards.Card;
-import mage.constants.Zone;
+import mage.abilities.effects.common.ReturnToHandTargetEffect;
 import mage.game.Game;
 import mage.game.permanent.Permanent;
 import mage.player.ai.MCTSPlayer.NextAction;
@@ -9,9 +8,9 @@ import mage.players.Player;
 import mage.util.RandomUtil;
 
 import java.util.ArrayList;
-import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Set;
+import java.util.Map;
+import java.util.HashMap;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 
@@ -23,6 +22,12 @@ final class MCTSExecutor {
     private static final int MAX_DECISIONS = 64;
     private final UUID actor;
     private final int iterations;
+    private final StrategicPlan plan;
+    private int actions;
+    private int furthest;
+    private final Map<String, String> examples = new HashMap<>();
+    private List<String> line;
+    private final Map<String, Integer> horizons = new HashMap<>();
     private final long budget;
     private final MCTSNode root = new MCTSNode(null);
     private MCTSNode cursor;
@@ -32,9 +37,14 @@ final class MCTSExecutor {
     private boolean rollout;
 
     MCTSExecutor(UUID actor, int skill) {
+        this(actor, skill, null, Long.MAX_VALUE);
+    }
+
+    MCTSExecutor(UUID actor, int skill, StrategicPlan plan, long nanos) {
         this.actor = actor;
-        iterations = 8 + 6 * skill;
-        budget = TimeUnit.MILLISECONDS.toNanos(300L + 200L * skill);
+        this.plan = plan;
+        iterations = (8 + 6 * skill) * (plan == null ? 1 : plan.turns);
+        budget = plan == null ? TimeUnit.MILLISECONDS.toNanos(300L + 200L * skill) : nanos;
     }
 
     private boolean expired() {
@@ -47,20 +57,38 @@ final class MCTSExecutor {
         Game initial = sample(live);
         MCTSPlayer player = (MCTSPlayer) initial.getPlayer(actor);
         List<MCTSNodeNextAction> moves = MCTSNextActionFactory.choices(decision, player, initial);
+        if (decision == NextAction.PRIORITY) {
+            moves.removeIf(move -> ((PriorityNextAction) move).shouldHold(initial));
+        }
         if (moves.size() <= 1) {
             return moves.isEmpty() ? null : moves.get(0);
         }
+        // Measure pass before risking a scarce resource, even under a short deadline.
+        if (moves.stream().anyMatch(MCTSExecutor::costly)) {
+            moves.sort(java.util.Comparator.comparing(MCTSNodeNextAction::isPass).reversed());
+        }
+        preferIntent(player, moves);
+        int startingLife = live.getPlayer(actor).getLife();
         for (int i = 0; i < iterations && !moves.isEmpty() && !expired(); i++) {
             Game sim = i == 0 ? initial : sample(live);
             MCTSNodeNextAction move = root.select(moves, true);
             cursor = root.child(move.key);
             rollout = cursor.visits() == 0;
             decisions = 0;
+            actions = decision == NextAction.PRIORITY && !move.isPass() ? 1 : 0;
+            furthest = 1;
+            line = plan != null && live instanceof AiAnalysis ? new ArrayList<>() : null;
             Player current = sim.getPlayer(actor);
             if (!move.apply(current, sim)) {
                 moves.remove(move);
                 continue;
             }
+            boolean paidLife = costly(move) && current.getLife() < startingLife;
+            if (paidLife && current.getLife() <= 0) {
+                moves.remove(move);
+                continue;
+            }
+            boolean critical = paidLife && current.getLife() <= 3;
             if (decision == NextAction.SELECT_BLOCKERS
                     && (!sim.getCombat().checkBlockRestrictions(current, sim)
                     || !sim.getCombat().checkBlockRequirementsAfter(current, current, sim)
@@ -72,9 +100,56 @@ final class MCTSExecutor {
             // declaration instead of running the beginning of combat twice.
             sim.pause();
             sim.resume();
-            cursor.backpropagate(evaluate(sim));
+            if (sim.getTotalErrorsCount() != live.getTotalErrorsCount()) {
+                continue;
+            }
+            double reward = evaluate(sim);
+            if (plan != null) {
+                horizons.merge(move.key, furthest, Math::max);
+                if (line != null) {
+                    recordChoice((ComputerPlayer) sim.getPlayer(actor));
+                    if (!line.isEmpty()) {
+                        examples.putIfAbsent(move.key, String.join(" -> ", line));
+                    }
+                }
+            }
+            // Require a demonstrated win to spend the last few points of life.
+            cursor.backpropagate(critical && reward < 1 ? 0 : reward);
         }
-        return root.best(moves);
+        MCTSNodeNextAction pass = moves.stream().filter(MCTSNodeNextAction::isPass).findFirst().orElse(null);
+        if (pass != null) {
+            MCTSNode baseline = root.child(pass.key);
+            moves.removeIf(move -> costly(move) && (!worthPayment(root.child(move.key), baseline)
+                    || plan != null && root.child(move.key).visits() < 2 && root.child(move.key).mean() < 1));
+        }
+        MCTSNodeNextAction selected = root.best(moves);
+        if (live instanceof AiAnalysis && selected != null) {
+            MCTSNodeNextAction choice = selected;
+            if (examples.containsKey(choice.key)) {
+                ((ComputerPlayer) live.getPlayer(actor)).projection("Sample continuation / " + examples.get(choice.key));
+            }
+            List<String> rows = new ArrayList<>();
+            while (selected != null && rows.size() < 5) {
+                MCTSNode node = root.child(selected.key);
+                rows.add(String.format(java.util.Locale.ROOT, "%.3f mean / %d visits   %s",
+                        node.mean(), node.visits(), (plan == null ? "" : "T+" + (horizons.get(selected.key) - 1) + "   ")
+                                + selected.describe(live)));
+                moves.remove(selected);
+                selected = root.best(moves);
+            }
+            ((AiAnalysis) live).evaluated(rows);
+            return choice;
+        }
+        return selected;
+    }
+
+    private static boolean costly(MCTSNodeNextAction move) {
+        return move instanceof PriorityNextAction && ((PriorityNextAction) move).spendsResources();
+    }
+
+    static boolean worthPayment(MCTSNode payment, MCTSNode pass) {
+        return pass.visits() > 0 && payment.visits() > 0 && payment.mean() > pass.mean()
+                && (payment.mean() == 1 || payment.mean() - pass.mean() >= 0.01);
     }
 
     private Game sample(Game live) {
@@ -87,43 +162,41 @@ final class MCTSExecutor {
             sim.getState().getPlayers().put(player.getId(), player);
             // A determinization lasts the whole playout. Never re-deal a hand
             // at a descendant or consult another player's actual library order.
-            randomizeHiddenCards(player, sim);
+            StrategicPlan.sampleHidden(actor, player, sim);
         }
         return sim;
     }
 
-    private void randomizeHiddenCards(Player player, Game sim) {
-        Card top = player.isTopCardRevealed() && player.getLibrary().hasCards()
-                ? player.getLibrary().removeFromTop(sim) : null;
-        Set<Card> hidden = new LinkedHashSet<>();
-        if (!actor.equals(player.getId())) {
-            for (Card card : player.getHand().getCards(sim)) {
-                if (sim.getState().getRevealed().getCard(card.getId(), sim) == null) {
-                    hidden.add(card);
-                }
-            }
+    private void recordChoice(ComputerPlayer player) {
+        String choice = player.takeChoiceNote();
+        if (choice != null && line.size() < 5) {
+            line.add(choice);
         }
-        for (Card card : hidden) {
-            player.getHand().remove(card.getId());
-        }
-        player.getLibrary().addAll(hidden, sim);
-        player.getLibrary().shuffle();
-        for (int i = 0; i < hidden.size(); i++) {
-            Card card = player.getLibrary().drawFromTop(sim);
-            card.setZone(Zone.HAND, sim);
-            player.getHand().add(card);
-        }
-        if (top != null) {
-            player.getLibrary().putOnTop(top, sim);
+    }
+
+    private void preferIntent(MCTSPlayer player, List<MCTSNodeNextAction> moves) {
+        UUID intended = player.intendedCard();
+        if (intended != null) {
+            // Break ties among unvisited actions, never displace the pass baseline.
+            moves.sort(java.util.Comparator.comparingInt(m -> m.isPass() ? 0
+                    : m.key.contains("/activate/" + intended + "/") ? 1 : 2));
         }
     }
 
     boolean decide(MCTSPlayer player, Game sim, NextAction decision) {
-        if (expired() || ++decisions > MAX_DECISIONS || sim.getTurnNum() > firstTurn) {
+        int turns = plan == null ? 1 : plan.turns;
+        int offset = sim.getTurnNum() - firstTurn;
+        if (expired() || ++decisions > MAX_DECISIONS * turns || offset >= turns) {
             sim.pause();
             return false;
         }
+        furthest = Math.max(furthest, offset + 1);
+        if (plan != null && actions >= plan.actions && decision == NextAction.PRIORITY) {
+            player.pass(sim);
+            return false;
+        }
         List<MCTSNodeNextAction> moves = MCTSNextActionFactory.choices(decision, player, sim);
+        preferIntent(player, moves);
         if (moves.isEmpty()) {
             sim.pause();
             return false;
@@ -132,17 +205,40 @@ final class MCTSExecutor {
         if (moves.size() == 1) {
             move = moves.get(0);
         } else if (rollout) {
+            // Randomly burning the remaining hand or life in a rollout makes even
+            // passing look dangerous. Leave such commitments to tree selection.
+            if (decision == NextAction.PRIORITY) {
+                moves.removeIf(MCTSExecutor::costly);
+            }
             move = moves.get(RandomUtil.nextInt(moves.size()));
+            if (player.intendedCard() != null) {
+                for (MCTSNodeNextAction option : moves) {
+                    if (option.key.contains("/activate/" + player.intendedCard() + "/")) {
+                        move = option;
+                        break;
+                    }
+                }
+            }
         } else {
             move = cursor.select(moves, actor.equals(player.getId()));
             cursor = cursor.child(move.key);
             rollout = cursor.visits() == 0;
+        }
+        boolean trace = line != null && actor.equals(player.getId()) && decision == NextAction.PRIORITY;
+        if (trace) {
+            recordChoice(player);
         }
         if (!move.apply(player, sim)) {
             if (decision == NextAction.PRIORITY) {
                 player.pass(sim);
             }
             return false;
+        }
+        if (trace && !move.isPass() && line.size() < 5) {
+            line.add(move.describe(sim));
+        }
+        if (!move.isPass() && decision == NextAction.PRIORITY) {
+            actions++;
         }
         return !move.isPass();
     }
@@ -161,11 +257,22 @@ final class MCTSExecutor {
         double rival = sim.getOpponents(actor).stream().map(sim::getPlayer)
                 .mapToDouble(p -> position(p, sim)).average().orElse(0);
         // Keep heuristic values strictly inside the terminal win/loss range.
-        return 0.5 + 0.45 * Math.tanh((position(me, sim) - rival) / 12.0);
+        double potential = plan == null ? 0 : plan.potential(sim, me) / 80.0;
+        return 0.5 + 0.45 * Math.tanh((position(me, sim) + potential - rival) / 12.0);
     }
 
     private static double position(Player player, Game game) {
-        double score = player.getLife() + 0.75 * player.getHand().size();
+        // Credit delayed cards only up to the available hand space.
+        long due = game.getState().getDelayed().stream()
+                .filter(d -> player.getId().equals(d.getControllerId())
+                        && d.getEffects().stream().anyMatch(ReturnToHandTargetEffect.class::isInstance))
+                .count();
+        int hand = player.getHand().size();
+        long cards = hand + Math.min(due, Math.max(0, player.getMaxHandSize() - hand));
+        // Refilling an empty hand is worth more than stockpiling extra cards.
+        // Reduce that premium gradually as the player runs out of life.
+        double premium = 0.8 * Math.min(1.0, Math.max(0, player.getLife() - 4) / 6.0);
+        double score = player.getLife() + 0.75 * cards + premium * Math.min(3, cards);
         for (Permanent permanent : game.getBattlefield().getAllActivePermanents(player.getId())) {
             if (permanent.isCreature(game)) {
                 score += 1 + 0.6 * permanent.getPower().getValue() + 0.4 * permanent.getToughness().getValue();

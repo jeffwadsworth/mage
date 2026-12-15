@@ -46,6 +46,55 @@ import java.util.stream.Collectors;
  * @author BetaSteward_at_googlemail.com, JayDi85
  */
 public class ComputerPlayer extends PlayerImpl {
+    protected StrategicPlan strategy;
+    private UUID intended;
+    private UUID exchangeSource;
+    private String exchanged;
+    private int exchangeTurn;
+    private transient String projection;
+    private transient String choiceNote;
+
+    public void setStrategy(StrategicPlan strategy) {
+        this.strategy = strategy;
+        intended = null;
+        exchanged = null;
+        exchangeSource = null;
+        choiceNote = null;
+        projection = null;
+    }
+
+    public StrategicPlan getStrategy() {
+        return strategy;
+    }
+
+    public UUID intendedCard() {
+        return strategy != null && strategy.continuity ? intended : null;
+    }
+
+    protected void projection(String text) {
+        projection = text;
+    }
+
+    public String takeProjection() {
+        String result = projection;
+        projection = null;
+        return result;
+    }
+
+    private void copyPlan(ComputerPlayer player) {
+        strategy = player.strategy;
+        intended = player.intended;
+        exchangeSource = player.exchangeSource;
+        exchangeTurn = player.exchangeTurn;
+        exchanged = player.exchanged;
+    }
+
+    public String takeChoiceNote() {
+        String note = choiceNote;
+        choiceNote = null;
+        return note;
+    }
+
 
     private static final Logger logger = Logger.getLogger(ComputerPlayer.class);
 
@@ -91,6 +140,7 @@ public class ComputerPlayer extends PlayerImpl {
 
     public ComputerPlayer(final ComputerPlayer player) {
         super(player);
+        copyPlan(player);
     }
 
     /**
@@ -98,6 +148,9 @@ public class ComputerPlayer extends PlayerImpl {
      */
     protected ComputerPlayer(final PlayerImpl player) {
         super(player);
+        if (player instanceof ComputerPlayer) {
+            copyPlan((ComputerPlayer) player);
+        }
         this.human = false;
         this.userData = UserData.getDefaultUserDataView();
         this.userData.setAvatarId(64);
@@ -165,9 +218,35 @@ public class ComputerPlayer extends PlayerImpl {
             return false;
         }
 
-        final Consumer<MageItem> targetAdder = target.isNotTarget() ?
+        if (strategy != null) {
+            String paid = source != null && exchangeTurn == game.getTurnNum()
+                    && Objects.equals(source.getSourceId(), exchangeSource) ? exchanged : null;
+            strategy.prioritize(game, this, target, outcome, possibleTargetsSelector.getGoodTargets(), intendedCard(), paid);
+            strategy.prioritize(game, this, target, outcome, possibleTargetsSelector.getBadTargets(), intendedCard(), paid);
+        }
+        final Consumer<MageItem> addChoice = target.isNotTarget() ?
             (MageItem item) -> { target.add(item.getId(), game); } :
             (MageItem item) -> { target.addTarget(item.getId(), source, game); };
+
+        final Consumer<MageItem> targetAdder = item -> {
+            addChoice.accept(item);
+            if (strategy != null && item instanceof Card && target.contains(item.getId())
+                    && playerId.equals(((Card) item).getOwnerId())) {
+                boolean search = target.getZone() == Zone.LIBRARY;
+                if (source != null && outcome == Outcome.Discard) {
+                    exchangeSource = source.getSourceId();
+                    exchangeTurn = game.getTurnNum();
+                    exchanged = ((Card) item).getName();
+                }
+                if (search && strategy.continuity) {
+                    intended = item.getId();
+                }
+                if (search || outcome == Outcome.Discard || outcome == Outcome.Sacrifice) {
+                    String detail = (search ? "Library choice" : outcome.toString()) + " / " + ((Card) item).getName();
+                    choiceNote = choiceNote == null ? detail : choiceNote + ", " + detail;
+                }
+            }
+        };
 
         // Some targets (convoke, Angel's Herald) allow fewer possible targets as more are chosen, and Target.add
         // doesn't check this. After each pick, skip the candidates that are no longer possible.
@@ -1202,5 +1281,6 @@ public class ComputerPlayer extends PlayerImpl {
             throw new IllegalArgumentException("Wrong code usage: can't restore from player class " + player.getClass().getSimpleName());
         }
         super.restore(player);
+        copyPlan((ComputerPlayer) player);
     }
 }

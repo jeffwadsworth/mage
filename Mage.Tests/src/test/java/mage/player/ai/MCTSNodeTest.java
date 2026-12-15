@@ -14,6 +14,15 @@ import static org.junit.Assert.*;
 
 public class MCTSNodeTest {
     @Test
+    public void defensiveReplyMustJustifyRiskingAnAttacker() {
+        assertTrue(CombatProbe.reject(true, 0.14, 0.19));
+        assertTrue(CombatProbe.reject(true, 0.19, 0.19));
+        assertFalse(CombatProbe.reject(false, 0.14, 0.19));
+        assertFalse(CombatProbe.reject(true, 0.25, 0.19));
+        assertFalse(CombatProbe.reject(true, 1, 1));
+    }
+
+    @Test
     public void drawsAndForcedMovesReachTheRoot() {
         MCTSNode root = new MCTSNode(null);
         MCTSNode leaf = root.child("forced").child("pass");

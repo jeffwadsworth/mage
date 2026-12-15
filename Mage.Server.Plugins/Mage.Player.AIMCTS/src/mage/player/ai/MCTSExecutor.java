@@ -35,6 +35,9 @@ final class MCTSExecutor {
     private int decisions;
     private int firstTurn;
     private boolean rollout;
+    private CombatProbe probe;
+    private String defensiveReply;
+    private final Map<String, String> replies = new HashMap<>();
 
     MCTSExecutor(UUID actor, int skill) {
         this(actor, skill, null, Long.MAX_VALUE);
@@ -63,6 +66,15 @@ final class MCTSExecutor {
         if (moves.size() <= 1) {
             return moves.isEmpty() ? null : moves.get(0);
         }
+        if (decision == NextAction.SELECT_ATTACKERS && live.getPlayers().size() == 2) {
+            moves.sort(java.util.Comparator.comparingInt(m -> ((SelectAttackersNextAction) m).size()));
+            probe = new CombatProbe(this, actor, initial, start, budget / 3);
+            try {
+                probe.screen(moves, replies);
+            } finally {
+                probe = null;
+            }
+        }
         // Measure pass before risking a scarce resource, even under a short deadline.
         if (moves.stream().anyMatch(MCTSExecutor::costly)) {
             moves.sort(java.util.Comparator.comparing(MCTSNodeNextAction::isPass).reversed());
@@ -72,6 +84,7 @@ final class MCTSExecutor {
         for (int i = 0; i < iterations && !moves.isEmpty() && !expired(); i++) {
             Game sim = i == 0 ? initial : sample(live);
             MCTSNodeNextAction move = root.select(moves, true);
+            defensiveReply = replies.get(move.key);
             cursor = root.child(move.key);
             rollout = cursor.visits() == 0;
             decisions = 0;
@@ -119,7 +132,9 @@ final class MCTSExecutor {
         MCTSNodeNextAction pass = moves.stream().filter(MCTSNodeNextAction::isPass).findFirst().orElse(null);
         if (pass != null) {
             MCTSNode baseline = root.child(pass.key);
-            moves.removeIf(move -> costly(move) && (!worthPayment(root.child(move.key), baseline)
+            // Spending mana on an opponent's permanent also needs evidence against passing.
+            moves.removeIf(move -> (costly(move) || move instanceof PriorityNextAction
+                    && ((PriorityNextAction) move).usesRivalPermanent(actor, live)) && (!worthPayment(root.child(move.key), baseline)
                     || plan != null && root.child(move.key).visits() < 2 && root.child(move.key).mean() < 1));
         }
         MCTSNodeNextAction selected = root.best(moves);
@@ -184,6 +199,9 @@ final class MCTSExecutor {
     }
 
     boolean decide(MCTSPlayer player, Game sim, NextAction decision) {
+        if (probe != null) {
+            return probe.decide(player, sim, decision);
+        }
         int turns = plan == null ? 1 : plan.turns;
         int offset = sim.getTurnNum() - firstTurn;
         if (expired() || ++decisions > MAX_DECISIONS * turns || offset >= turns) {
@@ -202,6 +220,14 @@ final class MCTSExecutor {
             return false;
         }
         MCTSNodeNextAction move;
+        if (decision == NextAction.SELECT_BLOCKERS && defensiveReply != null) {
+            String reply = defensiveReply;
+            defensiveReply = null;
+            moves.sort(java.util.Comparator.comparing(m -> !m.key.equals(reply)));
+            if (rollout && moves.get(0).key.equals(reply)) {
+                return moves.get(0).apply(player, sim);
+            }
+        }
         if (moves.size() == 1) {
             move = moves.get(0);
         } else if (rollout) {
@@ -243,7 +269,7 @@ final class MCTSExecutor {
         return !move.isPass();
     }
 
-    private double evaluate(Game sim) {
+    double evaluate(Game sim) {
         Player me = sim.getPlayer(actor);
         if (me.hasWon()) {
             return 1;

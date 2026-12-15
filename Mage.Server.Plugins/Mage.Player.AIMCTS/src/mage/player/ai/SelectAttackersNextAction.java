@@ -34,6 +34,14 @@ final class SelectAttackersNextAction extends MCTSNodeNextAction {
         return result;
     }
 
+    int size() {
+        return attacks.size();
+    }
+
+    boolean lostAttacker(Game game) {
+        return attacks.keySet().stream().anyMatch(id -> game.getPermanent(id) == null);
+    }
+
     @Override
     String describe(Game game) {
         return AiAnalysis.describe(game, attacks, true);

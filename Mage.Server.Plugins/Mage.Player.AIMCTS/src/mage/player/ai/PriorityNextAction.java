@@ -14,6 +14,7 @@ import mage.abilities.costs.common.SacrificeTargetCost;
 import mage.abilities.costs.common.SacrificeXTargetCost;
 import mage.abilities.effects.common.ReturnToHandTargetEffect;
 import mage.game.Game;
+import mage.game.permanent.Permanent;
 import mage.players.Player;
 import mage.target.Target;
 
@@ -34,6 +35,11 @@ final class PriorityNextAction extends MCTSNodeNextAction {
 
     boolean shouldHold(Game game) {
         return TemporaryCombatTrick.hold(game, ability);
+    }
+
+    boolean usesRivalPermanent(UUID actor, Game game) {
+        Permanent source = ability.getSourceId() == null ? null : game.getPermanent(ability.getSourceId());
+        return source != null && !actor.equals(source.getControllerId()) && !ability.getManaCosts().isEmpty();
     }
 
     boolean spendsResources() {

@@ -55,6 +55,10 @@ final class SelectBlockersNextAction extends MCTSNodeNextAction {
         return true;
     }
 
+    int size() {
+        return blocks.size();
+    }
+
     @Override
     String describe(Game game) {
         return AiAnalysis.describe(game, blocks, false);

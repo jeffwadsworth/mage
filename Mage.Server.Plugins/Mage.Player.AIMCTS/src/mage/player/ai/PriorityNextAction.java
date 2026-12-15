@@ -10,7 +10,7 @@ import mage.abilities.costs.common.DiscardTargetCost;
 import mage.abilities.costs.common.DiscardXTargetCost;
 import mage.abilities.costs.common.PayLifeCost;
 import mage.abilities.costs.common.PayVariableLifeCost;
-import mage.abilities.costs.common.SacrificeTargetCost;
+import mage.abilities.costs.SacrificeCost;
 import mage.abilities.costs.common.SacrificeXTargetCost;
 import mage.abilities.effects.common.ReturnToHandTargetEffect;
 import mage.game.Game;
@@ -27,10 +27,15 @@ import java.util.UUID;
 final class PriorityNextAction extends MCTSNodeNextAction {
     private static final String PAYMENT = "mctsPayment";
     private final ActivatedAbility ability;
+    String plannedAttack;
 
     static Integer payment(Ability source) {
         return source == null || source.getCostsTagMap() == null ? null
                 : (Integer) source.getCostsTagMap().get(PAYMENT);
+    }
+
+    ActivatedAbility ability() {
+        return ability;
     }
 
     boolean shouldHold(Game game) {
@@ -45,7 +50,7 @@ final class PriorityNextAction extends MCTSNodeNextAction {
     boolean spendsResources() {
         return ability.getCosts().stream().anyMatch(c -> c instanceof PayLifeCost
                 || c instanceof DiscardTargetCost || c instanceof DiscardHandCost
-                || c instanceof SacrificeTargetCost) || payment(ability) != null;
+                || c instanceof SacrificeCost) || payment(ability) != null;
     }
 
     // Let the first payment resolve before buying the same effect again.

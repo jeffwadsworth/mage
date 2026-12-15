@@ -38,6 +38,11 @@ final class SelectAttackersNextAction extends MCTSNodeNextAction {
         return attacks.size();
     }
 
+    boolean hasPower(Game game) {
+        return attacks.keySet().stream().map(game::getPermanent)
+                .anyMatch(p -> p != null && p.getPower().getValue() > 0);
+    }
+
     boolean lostAttacker(Game game) {
         return attacks.keySet().stream().anyMatch(id -> game.getPermanent(id) == null);
     }

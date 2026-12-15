@@ -16,6 +16,8 @@ public class ComputerPlayerMCTS extends ComputerPlayer {
     private transient long remaining;
     private transient int lastStep = -1;
     private transient int actionsThisStep;
+    private transient int intentTurn;
+    private transient String attackIntent;
 
     public ComputerPlayerMCTS(String name, RangeOfInfluence range, int skill) {
         super(name, range);
@@ -41,15 +43,20 @@ public class ComputerPlayerMCTS extends ComputerPlayer {
     }
 
     private MCTSNodeNextAction chooseMove(Game game, NextAction action) {
+        String intent = intentTurn == game.getTurnNum() ? attackIntent : null;
         try {
             if (strategy == null) {
-                return new MCTSExecutor(playerId, skill).search(game, action);
+                return new MCTSExecutor(playerId, skill).search(game, action, intent);
             }
             if (budgetTurn != game.getTurnNum()) {
                 budgetTurn = game.getTurnNum();
                 remaining = java.util.concurrent.TimeUnit.SECONDS.toNanos(strategy.seconds);
             }
             if (remaining <= 0) {
+                if (DecisionLog.enabled(game)) {
+                    new DecisionLog(playerId, action).write(game, new MCTSNode(null),
+                            java.util.Collections.emptyList(), null, "turn budget exhausted");
+                }
                 return null;
             }
             long start = System.nanoTime();
@@ -58,7 +65,7 @@ public class ComputerPlayerMCTS extends ComputerPlayer {
             int share = action != NextAction.PRIORITY ? 2 : early ? 10 : game.getStack().isEmpty() ? 4 : 6;
             long slice = Math.min(remaining, Math.max(50_000_000L, remaining / share));
             try {
-                return new MCTSExecutor(playerId, skill, strategy, slice).search(game, action);
+                return new MCTSExecutor(playerId, skill, strategy, slice).search(game, action, intent);
             } finally {
                 remaining -= System.nanoTime() - start;
             }
@@ -83,6 +90,11 @@ public class ComputerPlayerMCTS extends ComputerPlayer {
         if (actionsThisStep < 32) {
             MCTSNodeNextAction move = chooseMove(game, NextAction.PRIORITY);
             if (move != null && !move.isPass() && move.apply(this, game)) {
+                String planned = ((PriorityNextAction) move).plannedAttack;
+                if (planned != null) {
+                    attackIntent = planned;
+                    intentTurn = game.getTurnNum();
+                }
                 actionsThisStep++;
                 return true;
             }
@@ -94,6 +106,7 @@ public class ComputerPlayerMCTS extends ComputerPlayer {
     @Override
     public void selectAttackers(Game game, UUID attackingPlayerId) {
         MCTSNodeNextAction move = chooseMove(game, NextAction.SELECT_ATTACKERS);
+        attackIntent = null;
         if (move != null) {
             move.apply(this, game);
         }

@@ -36,8 +36,49 @@ final class MCTSExecutor {
     private int firstTurn;
     private boolean rollout;
     private CombatProbe probe;
+    private DecisionLog log;
+    private MaterialReview review;
+    private String plannedAttack;
+    private final Map<String, Double> immediate = new HashMap<>();
+    private List<MCTSNodeNextAction> candidates = new ArrayList<>();
     private String defensiveReply;
     private final Map<String, String> replies = new HashMap<>();
+    private final Map<String, String> continuations = new HashMap<>();
+
+    void remember(PriorityNextAction move, String attack) {
+        continuations.put(move.key, attack);
+    }
+
+    String tryAttack(Game game, long started, long allowance) {
+        List<MCTSNodeNextAction> attacks = SelectAttackersNextAction.choices((MCTSPlayer) game.getPlayer(actor), game);
+        attacks.sort(java.util.Comparator.comparingInt(m -> ((SelectAttackersNextAction) m).size()));
+        if (attacks.size() <= 1) {
+            return null;
+        }
+        probe = new CombatProbe(this, actor, game, started, allowance);
+        try {
+            probe.screen(attacks, new HashMap<>());
+            return probe.bestAttack(attacks);
+        } finally {
+            probe = null;
+        }
+    }
+
+    void gain(PriorityNextAction move, double delta) {
+        immediate.put(move.key, delta);
+    }
+
+    void note(Game game, MCTSNodeNextAction move, String reason) {
+        if (log != null) {
+            log.note(game, move, reason);
+        }
+    }
+
+    void countProbe() {
+        if (log != null) {
+            log.probe();
+        }
+    }
 
     MCTSExecutor(UUID actor, int skill) {
         this(actor, skill, null, Long.MAX_VALUE);
@@ -55,28 +96,78 @@ final class MCTSExecutor {
     }
 
     MCTSNodeNextAction search(Game live, NextAction decision) {
+        return search(live, decision, null);
+    }
+
+    MCTSNodeNextAction search(Game live, NextAction decision, String intent) {
+        plannedAttack = intent;
+        log = DecisionLog.enabled(live) ? new DecisionLog(actor, decision) : null;
+        MCTSNodeNextAction selected = null;
+        String status = "error";
+        try {
+            selected = run(live, decision);
+            if (selected != null && continuations.containsKey(selected.key)) {
+                ((PriorityNextAction) selected).plannedAttack = continuations.get(selected.key);
+            }
+            status = expired() ? "deadline" : root.visits() == 0 ? "forced/filtered" : "searched";
+            return selected;
+        } finally {
+            if (log != null) {
+                log.write(live, root, candidates, selected, status);
+            }
+        }
+    }
+
+    private MCTSNodeNextAction run(Game live, NextAction decision) {
         start = System.nanoTime();
         firstTurn = live.getTurnNum();
         Game initial = sample(live);
         MCTSPlayer player = (MCTSPlayer) initial.getPlayer(actor);
         List<MCTSNodeNextAction> moves = MCTSNextActionFactory.choices(decision, player, initial);
+        if (log != null) {
+            candidates = new ArrayList<>(moves);
+        }
         if (decision == NextAction.PRIORITY) {
-            moves.removeIf(move -> ((PriorityNextAction) move).shouldHold(initial));
+            moves.removeIf(move -> {
+                if (((PriorityNextAction) move).shouldHold(initial)) {
+                    note(initial, move, "hold temporary trick");
+                    return true;
+                }
+                return false;
+            });
+        }
+        if (moves.size() > 1 && decision == NextAction.PRIORITY) {
+            review = new MaterialReview(this, initial, actor, start, budget / 3);
+            try {
+                moves.removeIf(move -> review.hold((PriorityNextAction) move));
+            } finally {
+                review = null;
+            }
         }
         if (moves.size() <= 1) {
             return moves.isEmpty() ? null : moves.get(0);
         }
-        if (decision == NextAction.SELECT_ATTACKERS && live.getPlayers().size() == 2) {
-            moves.sort(java.util.Comparator.comparingInt(m -> ((SelectAttackersNextAction) m).size()));
+        CombatProbe combat = null;
+        if (decision != NextAction.PRIORITY && live.getOpponents(actor, true).size() == 1) {
             probe = new CombatProbe(this, actor, initial, start, budget / 3);
+            combat = probe;
             try {
-                probe.screen(moves, replies);
+                if (decision == NextAction.SELECT_ATTACKERS) {
+                    moves.sort(java.util.Comparator.comparingInt(m -> ((SelectAttackersNextAction) m).size()));
+                    probe.screen(moves, replies);
+                    probe.prioritize(moves);
+                    if (plannedAttack != null && probe.improved(plannedAttack)) {
+                        moves.sort(java.util.Comparator.comparing(m -> !m.key.equals(plannedAttack)));
+                    }
+                } else {
+                    probe.defend(moves);
+                }
             } finally {
                 probe = null;
             }
         }
         // Measure pass before risking a scarce resource, even under a short deadline.
-        if (moves.stream().anyMatch(MCTSExecutor::costly)) {
+        if (decision == NextAction.PRIORITY) {
             moves.sort(java.util.Comparator.comparing(MCTSNodeNextAction::isPass).reversed());
         }
         preferIntent(player, moves);
@@ -103,9 +194,7 @@ final class MCTSExecutor {
             }
             boolean critical = paidLife && current.getLife() <= 3;
             if (decision == NextAction.SELECT_BLOCKERS
-                    && (!sim.getCombat().checkBlockRestrictions(current, sim)
-                    || !sim.getCombat().checkBlockRequirementsAfter(current, current, sim)
-                    || !sim.getCombat().checkBlockRestrictionsAfter(current, current, sim))) {
+                    && !CombatProbe.validBlocks(sim, current)) {
                 moves.remove(move);
                 continue;
             }
@@ -117,6 +206,13 @@ final class MCTSExecutor {
                 continue;
             }
             double reward = evaluate(sim);
+            if (combat != null) {
+                reward = combat.adjust(move, reward);
+            } else if (reward > 0 && reward < 1) {
+                // Give a small preference to a verified gain now over relying
+                // on a future opportunity to make the same play.
+                reward = Math.min(0.99, reward + Math.min(0.02, 0.005 * immediate.getOrDefault(move.key, 0.0)));
+            }
             if (plan != null) {
                 horizons.merge(move.key, furthest, Math::max);
                 if (line != null) {
@@ -133,11 +229,33 @@ final class MCTSExecutor {
         if (pass != null) {
             MCTSNode baseline = root.child(pass.key);
             // Spending mana on an opponent's permanent also needs evidence against passing.
-            moves.removeIf(move -> (costly(move) || move instanceof PriorityNextAction
-                    && ((PriorityNextAction) move).usesRivalPermanent(actor, live)) && (!worthPayment(root.child(move.key), baseline)
-                    || plan != null && root.child(move.key).visits() < 2 && root.child(move.key).mean() < 1));
+            moves.removeIf(move -> {
+                if (!costly(move) && !((PriorityNextAction) move).usesRivalPermanent(actor, live)) {
+                    return false;
+                }
+                MCTSNode node = root.child(move.key);
+                if (!worthPayment(node, baseline) || plan != null && node.visits() < 2 && node.mean() < 1) {
+                    note(live, move, "insufficient gain vs pass");
+                    return true;
+                }
+                return false;
+            });
         }
         MCTSNodeNextAction selected = root.best(moves);
+        if (decision == NextAction.SELECT_ATTACKERS && selected != null && combat != null
+                && ((SelectAttackersNextAction) selected).size() == 0) {
+            // A prior pump is not a command to attack. Recheck legality, blocks
+            // and the current search before carrying out the projected attack.
+            for (MCTSNodeNextAction move : moves) {
+                if (move.key.equals(plannedAttack) && combat.improved(move.key)
+                        && root.child(move.key).visits() > 0
+                        && root.child(move.key).mean() + 0.025 >= root.child(selected.key).mean()) {
+                    selected = move;
+                    note(live, move, "revalidated attack after boost");
+                    break;
+                }
+            }
+        }
         if (live instanceof AiAnalysis && selected != null) {
             MCTSNodeNextAction choice = selected;
             if (examples.containsKey(choice.key)) {
@@ -202,6 +320,9 @@ final class MCTSExecutor {
         if (probe != null) {
             return probe.decide(player, sim, decision);
         }
+        if (review != null) {
+            return review.decide(player, sim, decision);
+        }
         int turns = plan == null ? 1 : plan.turns;
         int offset = sim.getTurnNum() - firstTurn;
         if (expired() || ++decisions > MAX_DECISIONS * turns || offset >= turns) {
@@ -214,6 +335,14 @@ final class MCTSExecutor {
             return false;
         }
         List<MCTSNodeNextAction> moves = MCTSNextActionFactory.choices(decision, player, sim);
+        if (decision == NextAction.PRIORITY && moves.size() > 1 && sim.getStack().isEmpty()) {
+            review = new MaterialReview(this, sim, player.getId(), start, budget);
+            try {
+                moves.removeIf(option -> review.unsafeTarget((PriorityNextAction) option));
+            } finally {
+                review = null;
+            }
+        }
         preferIntent(player, moves);
         if (moves.isEmpty()) {
             sim.pause();
@@ -280,14 +409,19 @@ final class MCTSExecutor {
         if (me.hasLost() || me.hasLeft()) {
             return 0;
         }
-        double rival = sim.getOpponents(actor).stream().map(sim::getPlayer)
+        double rival = sim.getOpponents(actor, true).stream().map(sim::getPlayer)
                 .mapToDouble(p -> position(p, sim)).average().orElse(0);
         // Keep heuristic values strictly inside the terminal win/loss range.
         double potential = plan == null ? 0 : plan.potential(sim, me) / 80.0;
         return 0.5 + 0.45 * Math.tanh((position(me, sim) + potential - rival) / 12.0);
     }
 
-    private static double position(Player player, Game game) {
+    static double lifeValue(int life) {
+        return Math.min(life, 8) * 1.4 + Math.max(0, Math.min(life, 20) - 8) * 0.8
+                + Math.max(0, life - 20) * 0.25;
+    }
+
+    static double position(Player player, Game game) {
         // Credit delayed cards only up to the available hand space.
         long due = game.getState().getDelayed().stream()
                 .filter(d -> player.getId().equals(d.getControllerId())
@@ -298,10 +432,14 @@ final class MCTSExecutor {
         // Refilling an empty hand is worth more than stockpiling extra cards.
         // Reduce that premium gradually as the player runs out of life.
         double premium = 0.8 * Math.min(1.0, Math.max(0, player.getLife() - 4) / 6.0);
-        double score = player.getLife() + 0.75 * cards + premium * Math.min(3, cards);
+        // Extra life matters most near lethal. A large cushion must not buy
+        // the search permission to trade away an entire board for a few life.
+        double score = lifeValue(player.getLife()) + 0.85 * cards + premium * Math.min(3, cards);
         for (Permanent permanent : game.getBattlefield().getAllActivePermanents(player.getId())) {
             if (permanent.isCreature(game)) {
-                score += 1 + 0.6 * permanent.getPower().getValue() + 0.4 * permanent.getToughness().getValue();
+                score += 1 + 0.6 * Math.max(0, permanent.getPower().getValue())
+                        + 0.4 * Math.max(0, permanent.getToughness().getValue())
+                        + 0.18 * Math.min(8, permanent.getManaValue());
             } else {
                 score += permanent.isLand(game) ? 1.5 : 1 + 0.5 * permanent.getManaValue();
             }

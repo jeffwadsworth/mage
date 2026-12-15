@@ -1374,6 +1374,10 @@ public final class CardUtil {
      * @return
      */
     public static String getCardNameForSameNameSearch(Card card) {
+        // A revealed set may contain no legal choice. Name searches already accept a missing name.
+        if (card == null) {
+            return null;
+        }
         // it's ok to return one name only cause NamePredicate can find same card by first name
         if (card instanceof SplitCard) {
             return ((SplitCard) card).getLeftHalfCard().getName();

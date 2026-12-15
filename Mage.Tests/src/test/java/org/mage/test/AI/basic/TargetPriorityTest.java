@@ -32,7 +32,7 @@ public class TargetPriorityTest extends CardTestPlayerBaseAI {
         addCard(Zone.BATTLEFIELD, playerA, "Ashcoat Bear", 3); // 2/2 with ability
 
         // AI must make damage to opponent
-        castSpell(1, PhaseStep.PRECOMBAT_MAIN, playerA, "Lightning Bolt");
+        castSpell(1, PhaseStep.UPKEEP, playerA, "Lightning Bolt");
 
         setStrictChooseMode(false);
         setStopAt(1, PhaseStep.BEGIN_COMBAT);
@@ -55,7 +55,7 @@ public class TargetPriorityTest extends CardTestPlayerBaseAI {
         addCard(Zone.BATTLEFIELD, playerA, "Ashcoat Bear", 3); // 2/2 with ability
 
         // AI can't target opponent so target own lowest creature
-        castSpell(1, PhaseStep.PRECOMBAT_MAIN, playerA, "Lightning Bolt");
+        castSpell(1, PhaseStep.UPKEEP, playerA, "Lightning Bolt");
 
         setStrictChooseMode(false);
         setStopAt(1, PhaseStep.BEGIN_COMBAT);
@@ -82,7 +82,7 @@ public class TargetPriorityTest extends CardTestPlayerBaseAI {
         //addCard(Zone.BATTLEFIELD, playerB, "Battering Sliver", 3); // 4/4 with ability TODO: add after AI will simulation simple choices too
 
         // AI must choose biggest creature to kill from opponent - 4/3
-        castSpell(1, PhaseStep.PRECOMBAT_MAIN, playerA, "Lightning Bolt");
+        castSpell(1, PhaseStep.UPKEEP, playerA, "Lightning Bolt");
         waitStackResolved(1, PhaseStep.PRECOMBAT_MAIN);
         showBattlefield("as", 1, PhaseStep.PRECOMBAT_MAIN, playerB);
 
@@ -110,7 +110,7 @@ public class TargetPriorityTest extends CardTestPlayerBaseAI {
         //addCard(Zone.BATTLEFIELD, playerB, "Golden Bear", 3); // 4/3
         addCard(Zone.BATTLEFIELD, playerB, "Battering Sliver", 3); // 4/4 with ability
 
-        castSpell(1, PhaseStep.PRECOMBAT_MAIN, playerA, "Lightning Bolt");
+        castSpell(1, PhaseStep.UPKEEP, playerA, "Lightning Bolt");
 
         setStopAt(1, PhaseStep.BEGIN_COMBAT);
         execute();
@@ -263,7 +263,7 @@ public class TargetPriorityTest extends CardTestPlayerBaseAI {
         addCard(Zone.BATTLEFIELD, playerB, "Golden Bear", 3); // 4/3
         addCard(Zone.BATTLEFIELD, playerB, "Battering Sliver", 3); // 4/4 with ability
 
-        activateAbility(1, PhaseStep.PRECOMBAT_MAIN, playerA, "{R}: ");
+        activateAbility(1, PhaseStep.UPKEEP, playerA, "{R}: ");
 
         setStopAt(1, PhaseStep.BEGIN_COMBAT);
         execute();
@@ -290,7 +290,7 @@ public class TargetPriorityTest extends CardTestPlayerBaseAI {
         addCard(Zone.BATTLEFIELD, playerA, "Golden Bear", 3); // 4/3
         addCard(Zone.BATTLEFIELD, playerA, "Battering Sliver", 3); // 4/4 with ability
 
-        castSpell(1, PhaseStep.PRECOMBAT_MAIN, playerA, "damage 3");
+        castSpell(1, PhaseStep.UPKEEP, playerA, "damage 3");
 
         // up to target is optional, so AI must choose nothing due only bad targets
         setStopAt(1, PhaseStep.BEGIN_COMBAT);
@@ -321,7 +321,7 @@ public class TargetPriorityTest extends CardTestPlayerBaseAI {
         addCard(Zone.BATTLEFIELD, playerB, "Golden Bear", 1 * cardsMultiplier); // 4/3
         addCard(Zone.BATTLEFIELD, playerB, "Battering Sliver", 1 * cardsMultiplier); // 4/4 with ability
 
-        activateAbility(1, PhaseStep.PRECOMBAT_MAIN, playerA, "{R}: ");
+        activateAbility(1, PhaseStep.UPKEEP, playerA, "{R}: ");
 
         setStopAt(1, PhaseStep.BEGIN_COMBAT);
         execute();

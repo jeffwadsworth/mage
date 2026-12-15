@@ -229,7 +229,13 @@ public abstract class Phase implements Serializable {
                 }
             case PRIORITY:
                 if (!game.isPaused() && !game.checkIfGameIsOver()) {
-                    currentStep.priority(game, activePlayerId, resuming);
+                    if (game.isSimulation() && resuming && currentStep.getStepPart() == Step.StepPart.PRIORITY) {
+                        // A decision inside priority already fired the step event
+                        // (and combat damage priority event). Only resume passing.
+                        game.playPriority(activePlayerId, true);
+                    } else {
+                        currentStep.priority(game, activePlayerId, resuming);
+                    }
                 }
             case POST:
                 if (!game.isPaused() && !game.checkIfGameIsOver()) {

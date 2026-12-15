@@ -15,7 +15,9 @@ import mage.game.combat.Combat;
  */
 public class SimulationNode2 implements Serializable {
 
-    protected static int nodeCount;
+    // Searches in unrelated matches run concurrently on the server.
+    private final SimulationNode2 treeRoot;
+    private int nodeCount;
 
     protected Game game;
     protected int gameValue; // game state hash to monitor changes
@@ -35,7 +37,8 @@ public class SimulationNode2 implements Serializable {
         this.depth = depth;
         this.playerId = playerId;
         game.setCustomData(this);
-        nodeCount++;
+        treeRoot = parent == null ? this : parent.treeRoot;
+        treeRoot.nodeCount++;
     }
 
     public SimulationNode2(SimulationNode2 parent, Game game, List<Ability> abilities, int depth, UUID playerId) {
@@ -49,12 +52,8 @@ public class SimulationNode2 implements Serializable {
         abilities.add(ability);
     }
 
-    public static void resetCount() {
-        nodeCount = 0;
-    }
-
-    public static int getCount() {
-        return nodeCount;
+    public int getCount() {
+        return treeRoot.nodeCount;
     }
 
     public Game getGame() {

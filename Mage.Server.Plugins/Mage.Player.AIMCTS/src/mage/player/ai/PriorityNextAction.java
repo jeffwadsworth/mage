@@ -32,6 +32,7 @@ final class PriorityNextAction extends MCTSNodeNextAction {
     private static final String PAYMENT = "mctsPayment";
     private final ActivatedAbility ability;
     String plannedAttack;
+    ResolutionChoices resolution;
     final String costChoice;
     private static final ThreadLocal<PriorityNextAction> CAST = new ThreadLocal<>();
 
@@ -52,6 +53,10 @@ final class PriorityNextAction extends MCTSNodeNextAction {
             }
         }
         return false;
+    }
+
+    static boolean activating() {
+        return CAST.get() != null;
     }
 
     boolean alternate() {
@@ -209,12 +214,26 @@ final class PriorityNextAction extends MCTSNodeNextAction {
 
     @Override
     String describe(Game game) {
-        return AiAnalysis.describe(game, ability)
+        StringBuilder modes = new StringBuilder();
+        if (ability.isModal()) {
+            for (UUID id : ability.getModes().getSelectedModes()) {
+                modes.append(" / mode=").append(ability.getModes().get(id));
+            }
+        }
+        return AiAnalysis.describe(game, ability) + modes
+                + (resolution == null ? "" : " / answers=" + resolution.describe())
                 + (costChoice == null ? "" : alternate() ? " / " + costChoice : " / regular cost") + (payment(ability) == null ? "" : " X=" + payment(ability));
     }
 
     @Override
     boolean apply(Player player, Game game) {
+        return apply(player, game, true);
+    }
+
+    boolean apply(Player player, Game game, boolean usePlan) {
+        if (usePlan && resolution != null && player instanceof MCTSPlayer) {
+            ((MCTSPlayer) player).resolution = resolution.replay();
+        }
         PriorityNextAction previous = CAST.get();
         CAST.set(this);
         try {

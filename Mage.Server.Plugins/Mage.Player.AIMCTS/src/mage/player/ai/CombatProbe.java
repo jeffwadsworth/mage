@@ -199,6 +199,31 @@ final class CombatProbe {
         return casualty && defended <= hold && defended < 1;
     }
 
+    double counterScore(List<MCTSNodeNextAction> attacks) {
+        double worst = 1;
+        for (MCTSNodeNextAction attack : attacks) {
+            double best = -1;
+            int count = 1;
+            for (int i = 0; i < count; i++) {
+                double result = play(attack, i, -1);
+                if (expired() || remaining < 0 || Double.isNaN(result)
+                        || blockCount >= MCTSNextActionFactory.MAX_ACTIONS || blockCount < 1) {
+                    return Double.NaN;
+                }
+                if (i != 0 && count != blockCount) {
+                    return Double.NaN;
+                }
+                count = blockCount;
+                best = Math.max(best, result);
+            }
+            worst = Math.min(worst, best);
+            if (worst == 0) {
+                break;
+            }
+        }
+        return worst;
+    }
+
     private double play(MCTSNodeNextAction attack, int block, int trick) {
         if (--remaining < 0 || expired()) {
             return Double.NaN;

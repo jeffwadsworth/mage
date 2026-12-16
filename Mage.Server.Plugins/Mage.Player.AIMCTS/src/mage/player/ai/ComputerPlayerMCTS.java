@@ -30,10 +30,27 @@ public class ComputerPlayerMCTS extends ComputerPlayer {
         skill = player.skill;
     }
 
+    transient ResolutionChoices resolution;
+
+    @Override
+    public boolean chooseUse(mage.constants.Outcome outcome, String message, String second,
+                             String yes, String no, Ability ability, Game game) {
+        Boolean value = resolution == null || outcome == mage.constants.Outcome.AIDontUseIt ? null
+                : resolution.binary(ability, game, message, second, yes, no);
+        return value == null ? super.chooseUse(outcome, message, second, yes, no, ability, game) : value;
+    }
+
+    @Override
+    public mage.abilities.Mode chooseMode(mage.abilities.Modes modes, Ability ability, Game game) {
+        mage.abilities.Mode mode = resolution == null ? null : resolution.mode(modes, ability, game);
+        return mode == null ? super.chooseMode(modes, ability, game) : mode;
+    }
+
     @Override
     public boolean choose(mage.constants.Outcome outcome, mage.choices.Choice choice, Game game) {
         Boolean selected = PriorityNextAction.chooseCost(choice, getId());
-        return selected == null ? super.choose(outcome, choice, game) : selected;
+        return selected != null ? selected : (resolution != null && resolution.menu(choice, game))
+                || super.choose(outcome, choice, game);
     }
 
     @Override
@@ -120,6 +137,9 @@ public class ComputerPlayerMCTS extends ComputerPlayer {
         // A reversible free activation must not keep priority indefinitely.
         if (actionsThisStep < 32) {
             MCTSNodeNextAction move = chooseMove(game, NextAction.PRIORITY);
+            if (move instanceof PriorityNextAction && ((PriorityNextAction) move).resolution != null) {
+                resolution = ((PriorityNextAction) move).resolution.replay();
+            }
             if (move != null && !move.isPass() && executeMove(game, move, "pass")) {
                 String planned = ((PriorityNextAction) move).plannedAttack;
                 if (planned != null) {

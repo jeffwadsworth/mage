@@ -55,6 +55,27 @@ final class MCTSExecutor {
     }
 
     private CombatProbe probe;
+    private Counterattack counterattack;
+    private final Map<String, Double> exposure = new HashMap<>();
+
+    private final Map<String, MCTSNodeNextAction> survival = new HashMap<>();
+
+    void survival(MCTSNodeNextAction loss, MCTSNodeNextAction save) {
+        survival.put(loss.key, save);
+    }
+
+    void defensiveCost(MCTSNodeNextAction move, double cost) {
+        exposure.put(move.key, cost);
+    }
+
+    double counterScore(Game next, UUID rival, List<MCTSNodeNextAction> attacks, long started, long limit) {
+        probe = new CombatProbe(this, rival, next, started, limit);
+        try {
+            return probe.counterScore(attacks);
+        } finally {
+            probe = null;
+        }
+    }
     private DecisionLog log;
     private MaterialReview review;
     private String plannedAttack;
@@ -168,6 +189,20 @@ final class MCTSExecutor {
                 return false;
             });
         }
+        if (decision == NextAction.PRIORITY && !initial.getStack().isEmpty()
+                && actor.equals(initial.getStack().peek().getControllerId())) {
+            review = new MaterialReview(this, initial, actor, start, budget / 4);
+            try {
+                for (MCTSNodeNextAction option : moves) {
+                    if (option.isPass()) {
+                        review.compareAnswers((PriorityNextAction) option);
+                        break;
+                    }
+                }
+            } finally {
+                review = null;
+            }
+        }
         if (moves.size() > 1 && decision == NextAction.PRIORITY) {
             // Check for an existing finish before paying for another action.
             // This line assumes priority passes. Recompute it at declaration
@@ -230,6 +265,14 @@ final class MCTSExecutor {
                 }
             } finally {
                 probe = null;
+            }
+        }
+        if (initial.getOpponents(actor, true).size() == 1 && moves.size() > 1) {
+            counterattack = new Counterattack(this, initial, actor, start, budget / 2);
+            try {
+                counterattack.screen(moves, decision);
+            } finally {
+                counterattack = null;
             }
         }
         // Measure pass before risking a scarce resource, even under a short deadline.
@@ -313,7 +356,11 @@ final class MCTSExecutor {
                 }
             }
         }
-        if (live instanceof AiAnalysis && selected != null) {
+        if (selected != null && survival.containsKey(selected.key) && root.child(selected.key).mean() < 1) {
+            selected = survival.get(selected.key);
+            note(live, selected, "prefer verified survival over uncertain rollout");
+        }
+        if (live instanceof AiAnalysis && selected != null && root.child(selected.key).visits() > 0) {
             MCTSNodeNextAction choice = selected;
             if (examples.containsKey(choice.key)) {
                 ((ComputerPlayer) live.getPlayer(actor)).projection("Sample continuation / " + examples.get(choice.key));
@@ -427,6 +474,9 @@ final class MCTSExecutor {
                 }
             }
         }
+        if (reward > 0 && reward < 1 && exposure.containsKey(move.key)) {
+            reward = Math.max(0.001, reward - exposure.get(move.key));
+        }
         // Require a demonstrated win to spend the last few points of life.
         double value = critical && reward < 1 ? 0 : reward;
         cursor.backpropagate(value);
@@ -476,6 +526,9 @@ final class MCTSExecutor {
     boolean decide(MCTSPlayer player, Game sim, NextAction decision) {
         if (probe != null) {
             return probe.decide(player, sim, decision);
+        }
+        if (counterattack != null) {
+            return counterattack.decide(player, sim, decision);
         }
         if (review != null) {
             return review.decide(player, sim, decision);

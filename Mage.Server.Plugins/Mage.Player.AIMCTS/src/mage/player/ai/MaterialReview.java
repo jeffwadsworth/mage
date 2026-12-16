@@ -150,7 +150,7 @@ final class MaterialReview {
                 || initial.getCard(ability.getSourceId()).isPermanent(initial))) {
             return null;
         }
-        Game after = settle(move);
+        Game after = root ? compareAnswers(move) : settle(move);
         if (after == null) {
             if (shield) {
                 return "defensive effect could not be verified";
@@ -346,7 +346,45 @@ final class MaterialReview {
         return false;
     }
 
+    // Replay from the priority window, never from a partially resolved stack.
+    // The selected transcript also accompanies the move in deeper rollouts.
+    Game compareAnswers(PriorityNextAction move) {
+        UUID source = move.isPass() ? initial.getStack().peek().getSourceId() : move.ability().getSourceId();
+        java.util.List<java.util.List<String>> branches = new java.util.ArrayList<>();
+        branches.add(java.util.Collections.emptyList());
+        Game best = null;
+        double score = Double.NEGATIVE_INFINITY;
+        boolean complete = false;
+        for (int i = 0; i < branches.size() && i < 8 && !expired(); i++) {
+            ResolutionChoices trial = new ResolutionChoices(source, initial.getTurnNum(), branches.get(i), branches);
+            Game result = settle(move.isPass() ? null : move, trial);
+            if (result == null || (!settled && !result.checkIfGameIsOver())
+                    || result.getTotalErrorsCount() != initial.getTotalErrorsCount()) {
+                continue;
+            }
+            if (i == 0 && !trial.hasAnswers()) {
+                return result;
+            }
+            double value = search.evaluate(result);
+            if (value > score) {
+                best = result;
+                complete = settled;
+                score = value;
+                move.resolution = trial.hasAnswers() ? trial.replay() : null;
+            }
+        }
+        settled = complete;
+        if (move.resolution != null) {
+            search.note(initial, move, "compared resolution choices");
+        }
+        return best;
+    }
+
     private Game settle(PriorityNextAction move) {
+        return settle(move, null);
+    }
+
+    private Game settle(PriorityNextAction move, ResolutionChoices trial) {
         if (expired()) {
             return null;
         }
@@ -355,7 +393,10 @@ final class MaterialReview {
         after.setGameOptions(initial.getOptions().copy());
         settled = false;
         steps = 0;
-        if (move != null && !move.apply(after.getPlayer(actor), after)) {
+        if (trial != null) {
+            ((MCTSPlayer) after.getPlayer(actor)).resolution = trial;
+        }
+        if (move != null && !move.apply(after.getPlayer(actor), after, trial == null)) {
             return null;
         }
         after.pause();

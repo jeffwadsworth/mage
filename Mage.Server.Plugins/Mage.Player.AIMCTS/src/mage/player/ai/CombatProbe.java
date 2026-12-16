@@ -36,10 +36,11 @@ final class CombatProbe {
         return scores.containsKey(key) && scores.get(key) > baseline;
     }
 
-    String bestAttack(List<MCTSNodeNextAction> moves) {
+    String bestAttack(List<MCTSNodeNextAction> moves, UUID required) {
         prioritize(moves);
         for (MCTSNodeNextAction move : moves) {
-            if (improved(move.key)) {
+            if (improved(move.key) && (required == null
+                    || ((SelectAttackersNextAction) move).includes(required))) {
                 return move.key;
             }
         }
@@ -71,6 +72,12 @@ final class CombatProbe {
         if (!Double.isNaN(baseline)) {
             moves.sort(java.util.Comparator.comparingDouble(m -> -scores.getOrDefault(m.key, baseline)));
         }
+    }
+
+    boolean preferred(MCTSNodeNextAction first, MCTSNodeNextAction second) {
+        Double a = scores.get(first.key);
+        Double b = scores.get(second.key);
+        return a != null && b != null && a > b;
     }
 
     double adjust(MCTSNodeNextAction move, double value) {

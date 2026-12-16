@@ -1,0 +1,149 @@
+package mage.player.ai;
+
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+
+/** Compare root moves in rounds against one common reference (pass or the tactical leader). */
+final class AdaptiveSearch {
+    static final class Evidence {
+        int count;
+        double mean;
+        private double sumSquares;
+
+        void add(double difference) {
+            count++;
+            double change = difference - mean;
+            mean += change / count;
+            sumSquares += change * (difference - mean);
+        }
+
+        double error() {
+            return count < 2 ? 0.10 : Math.sqrt(Math.max(0, sumSquares) / (count * (count - 1.0)));
+        }
+
+        // A conservative decision margin, not a calibrated probability of winning.
+        double margin() {
+            return Math.max(0.025 / Math.sqrt(Math.max(1, count)), error());
+        }
+
+        boolean convincing() {
+            return count >= 3 && mean > margin();
+        }
+    }
+
+    private final Map<String, Evidence> evidence = new HashMap<>();
+    private final MCTSNodeNextAction reference;
+    private final List<MCTSNodeNextAction> active;
+    private int rounds;
+    private int deepest;
+    private int pairs;
+    private long lastDuration;
+    private int lastDepth = 1;
+
+    AdaptiveSearch(List<MCTSNodeNextAction> legal) {
+        active = new ArrayList<>(legal);
+        reference = legal.get(0);
+    }
+
+    MCTSNodeNextAction reference() {
+        return reference;
+    }
+
+    Evidence stats(MCTSNodeNextAction move) {
+        return evidence.computeIfAbsent(move.key, key -> new Evidence());
+    }
+
+    void record(MCTSNodeNextAction move, double score, double baseline, int depth) {
+        stats(move).add(score - baseline);
+        pairs++;
+        deepest = Math.max(deepest, depth);
+    }
+
+    int depth(int maximum, long remaining) {
+        if (rounds == 0 || maximum == 1) {
+            return 1;
+        }
+        // Allow a whole comparison at the new horizon. When time runs low,
+        // shorten the round instead of sampling just one side of a pair.
+        int target = Math.min(maximum, rounds + 1);
+        // Spend the deepest simulations on close or noisy decisions.
+        if (target > 2 && active.size() == 2) {
+            Evidence challenger = stats(active.get(1));
+            if (challenger.count >= 2 && Math.abs(challenger.mean) > 0.12 + 2 * challenger.margin()) {
+                target = 2;
+            }
+        }
+        // Confirm the front-runners before deepening a wide opening round.
+        if (rounds == 1 && active.size() > 10) {
+            target = 1;
+        }
+        long perTurn = Math.max(1, lastDuration / lastDepth);
+        return Math.max(1, (int) Math.min(target, remaining / perTurn));
+    }
+
+    List<MCTSNodeNextAction> round() {
+        return new ArrayList<>(active);
+    }
+
+    void finish(long duration, int depth) {
+        lastDuration = duration;
+        lastDepth = depth;
+        rounds++;
+        if (active.size() <= 2) {
+            return;
+        }
+        active.subList(1, active.size()).sort((a, b) -> Double.compare(stats(b).mean, stats(a).mean));
+        if (rounds < 2) {
+            return;
+        }
+        Evidence best = stats(active.get(1));
+        double floor = Math.max(0, best.mean - best.margin()) - 0.04;
+        // Keep a challenger even if passing is ahead. An initially expensive
+        // setup may only recover its cost on the next turn.
+        active.subList(2, active.size()).removeIf(move -> {
+            Evidence e = stats(move);
+            return e.count >= 2 && e.mean + e.margin() < floor;
+        });
+    }
+
+    // Consider the runner-up as well as pass. A large gain over pass alone
+    // says nothing about two equally strong plays.
+    boolean settled() {
+        if (rounds < 3 || active.size() < 2) {
+            return false;
+        }
+        double lower = 0;
+        double upper = Double.NEGATIVE_INFINITY;
+        Evidence leader = null;
+        for (int i = 1; i < active.size(); i++) {
+            Evidence e = stats(active.get(i));
+            if (e.count < 3) {
+                return false;
+            }
+            if (e.mean - 2 * e.margin() > lower) {
+                lower = e.mean - 2 * e.margin();
+                leader = e;
+            }
+        }
+        if (leader != null) {
+            upper = 0;
+        }
+        for (int i = 1; i < active.size(); i++) {
+            Evidence e = stats(active.get(i));
+            if (e != leader) {
+                upper = Math.max(upper, e.mean + 2 * e.margin());
+            }
+        }
+        return lower - upper > 0.04;
+    }
+
+    boolean needsReserve() {
+        return rounds >= 3 && !settled();
+    }
+
+    String summary() {
+        return " pairs=" + pairs + " rounds=" + rounds + " pairedDepth=" + deepest;
+    }
+}

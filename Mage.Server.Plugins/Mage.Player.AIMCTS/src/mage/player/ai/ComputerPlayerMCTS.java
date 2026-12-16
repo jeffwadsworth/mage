@@ -31,6 +31,12 @@ public class ComputerPlayerMCTS extends ComputerPlayer {
     }
 
     @Override
+    public boolean choose(mage.constants.Outcome outcome, mage.choices.Choice choice, Game game) {
+        Boolean selected = PriorityNextAction.chooseCost(choice, getId());
+        return selected == null ? super.choose(outcome, choice, game) : selected;
+    }
+
+    @Override
     public int announceX(int min, int max, String message, Game game, Ability source, boolean mana) {
         Integer planned = mana ? null : PriorityNextAction.payment(source);
         return planned == null ? super.announceX(min, max, message, game, source, mana)
@@ -65,7 +71,7 @@ public class ComputerPlayerMCTS extends ComputerPlayer {
             int share = action != NextAction.PRIORITY ? 2 : early ? 10 : game.getStack().isEmpty() ? 4 : 6;
             long slice = Math.min(remaining, Math.max(50_000_000L, remaining / share));
             try {
-                return new MCTSExecutor(playerId, skill, strategy, slice).search(game, action, intent);
+                return new MCTSExecutor(playerId, skill, strategy, slice).withReserve(remaining).search(game, action, intent);
             } finally {
                 remaining -= System.nanoTime() - start;
             }
@@ -75,6 +81,31 @@ public class ComputerPlayerMCTS extends ComputerPlayer {
             }
             logger.warn("MCTS could not search " + action + " for " + getName(), ex);
             return null;
+        }
+    }
+
+    private boolean executeMove(Game game, MCTSNodeNextAction move, String fallback) {
+        boolean logging = DecisionLog.enabled(game);
+        String description = "";
+        if (logging && move != null) {
+            try {
+                description = move.describe(game);
+            } catch (RuntimeException ignored) {
+                description = move.key;
+            }
+        }
+        boolean ok = false;
+        boolean completed = false;
+        try {
+            ok = move != null && move.apply(this, game);
+            completed = true;
+            return ok;
+        } finally {
+            if (logging) {
+                String result = !completed ? "exception" : ok ? "applied" :
+                        (move == null ? "no selection" : "rejected") + " fallback=" + fallback;
+                DecisionLog.execution(game, playerId, result + " " + description);
+            }
         }
     }
 
@@ -89,7 +120,7 @@ public class ComputerPlayerMCTS extends ComputerPlayer {
         // A reversible free activation must not keep priority indefinitely.
         if (actionsThisStep < 32) {
             MCTSNodeNextAction move = chooseMove(game, NextAction.PRIORITY);
-            if (move != null && !move.isPass() && move.apply(this, game)) {
+            if (move != null && !move.isPass() && executeMove(game, move, "pass")) {
                 String planned = ((PriorityNextAction) move).plannedAttack;
                 if (planned != null) {
                     attackIntent = planned;
@@ -98,6 +129,11 @@ public class ComputerPlayerMCTS extends ComputerPlayer {
                 actionsThisStep++;
                 return true;
             }
+            if ((move == null || move.isPass()) && DecisionLog.enabled(game)) {
+                DecisionLog.execution(game, playerId, move == null ? "no selection fallback=pass" : "pass");
+            }
+        } else if (DecisionLog.enabled(game)) {
+            DecisionLog.execution(game, playerId, "step limit fallback=pass");
         }
         pass(game);
         return false;
@@ -107,16 +143,12 @@ public class ComputerPlayerMCTS extends ComputerPlayer {
     public void selectAttackers(Game game, UUID attackingPlayerId) {
         MCTSNodeNextAction move = chooseMove(game, NextAction.SELECT_ATTACKERS);
         attackIntent = null;
-        if (move != null) {
-            move.apply(this, game);
-        }
+        executeMove(game, move, "no further declarations");
     }
 
     @Override
     public void selectBlockers(Ability source, Game game, UUID defendingPlayerId) {
         MCTSNodeNextAction move = chooseMove(game, NextAction.SELECT_BLOCKERS);
-        if (move != null) {
-            move.apply(this, game);
-        }
+        executeMove(game, move, "no further declarations");
     }
 }

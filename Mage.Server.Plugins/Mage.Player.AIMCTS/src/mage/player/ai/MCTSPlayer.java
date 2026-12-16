@@ -39,6 +39,12 @@ public class MCTSPlayer extends ComputerPlayer {
     }
 
     @Override
+    public boolean choose(mage.constants.Outcome outcome, mage.choices.Choice choice, Game game) {
+        Boolean selected = PriorityNextAction.chooseCost(choice, getId());
+        return selected == null ? super.choose(outcome, choice, game) : selected;
+    }
+
+    @Override
     public int announceX(int min, int max, String message, Game game, Ability source, boolean mana) {
         Integer planned = mana ? null : PriorityNextAction.payment(source);
         return planned == null ? super.announceX(min, max, message, game, source, mana)

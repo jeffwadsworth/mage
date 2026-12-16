@@ -1,6 +1,10 @@
 package mage.player.ai;
 
 import mage.abilities.Ability;
+import mage.abilities.SpellAbility;
+import mage.abilities.costs.AlternativeSourceCosts;
+import mage.choices.Choice;
+import mage.util.CardUtil;
 import mage.abilities.ActivatedAbility;
 import mage.abilities.PlayLandAbility;
 import mage.abilities.common.PassAbility;
@@ -28,6 +32,31 @@ final class PriorityNextAction extends MCTSNodeNextAction {
     private static final String PAYMENT = "mctsPayment";
     private final ActivatedAbility ability;
     String plannedAttack;
+    final String costChoice;
+    private static final ThreadLocal<PriorityNextAction> CAST = new ThreadLocal<>();
+
+    // AbilityImpl offers a keyed menu during activation. Bind the same option
+    // to simulations and execution, even when the order of the menu changes.
+    static Boolean chooseCost(Choice choice, UUID player) {
+        PriorityNextAction move = CAST.get();
+        if (move == null || move.costChoice == null || !player.equals(move.ability.getControllerId())
+                || !choice.isKeyChoice() || !("You may choose an alternative cost".equals(choice.getMessage())
+                || "Choose an alternative cost".equals(choice.getMessage()))) {
+            return null;
+        }
+        for (java.util.Map.Entry<String, String> item : choice.getKeyChoices().entrySet()) {
+            if (move.costChoice.isEmpty() ? item.getValue().startsWith("Cast with no alternative cost:")
+                    : move.costChoice.equals(item.getValue())) {
+                choice.setChoiceByKey(item.getKey());
+                return true;
+            }
+        }
+        return false;
+    }
+
+    boolean alternate() {
+        return costChoice != null && !costChoice.isEmpty();
+    }
 
     static Integer payment(Ability source) {
         return source == null || source.getCostsTagMap() == null ? null
@@ -103,7 +132,12 @@ final class PriorityNextAction extends MCTSNodeNextAction {
     }
 
     PriorityNextAction(UUID actor, ActivatedAbility ability) {
-        super(actor, describe(ability));
+        this(actor, ability, null);
+    }
+
+    PriorityNextAction(UUID actor, ActivatedAbility ability, String costChoice) {
+        super(actor, describe(ability) + (costChoice == null ? "" : "/cost=" + costChoice));
+        this.costChoice = costChoice;
         this.ability = ability;
     }
 
@@ -139,6 +173,27 @@ final class PriorityNextAction extends MCTSNodeNextAction {
         for (Ability option : player.getPlayableOptions(game)) {
             PriorityNextAction action = new PriorityNextAction(player.getId(), (ActivatedAbility) option);
             if (!action.pending(player, game)) {
+                if (option instanceof SpellAbility && game.getCard(option.getSourceId()) != null) {
+                    List<AlternativeSourceCosts> costs = new ArrayList<>(player.getAlternativeSourceCosts());
+                    for (Ability a : CardUtil.getAbilities(game.getCard(option.getSourceId()), game)) {
+                        if (a instanceof AlternativeSourceCosts) {
+                            costs.add((AlternativeSourceCosts) a);
+                        }
+                    }
+                    java.util.Set<String> available = new LinkedHashSet<>();
+                    for (AlternativeSourceCosts cost : costs) {
+                        if (cost.isAvailable(option, game) && cost.canActivateAlternativeCostsNow(option, game)) {
+                            available.add(cost.getAlternativeCostText(option, game));
+                        }
+                    }
+                    if (!available.isEmpty()) {
+                        actions.add(new PriorityNextAction(player.getId(), action.ability, ""));
+                        for (String cost : available) {
+                            actions.add(new PriorityNextAction(player.getId(), action.ability, cost));
+                        }
+                        continue;
+                    }
+                }
                 actions.add(action);
             }
         }
@@ -154,11 +209,22 @@ final class PriorityNextAction extends MCTSNodeNextAction {
 
     @Override
     String describe(Game game) {
-        return AiAnalysis.describe(game, ability) + (payment(ability) == null ? "" : " X=" + payment(ability));
+        return AiAnalysis.describe(game, ability)
+                + (costChoice == null ? "" : alternate() ? " / " + costChoice : " / regular cost") + (payment(ability) == null ? "" : " X=" + payment(ability));
     }
 
     @Override
     boolean apply(Player player, Game game) {
-        return player.activateAbility((ActivatedAbility) ability.copy(), game);
+        PriorityNextAction previous = CAST.get();
+        CAST.set(this);
+        try {
+            return player.activateAbility((ActivatedAbility) ability.copy(), game);
+        } finally {
+            if (previous == null) {
+                CAST.remove();
+            } else {
+                CAST.set(previous);
+            }
+        }
     }
 }

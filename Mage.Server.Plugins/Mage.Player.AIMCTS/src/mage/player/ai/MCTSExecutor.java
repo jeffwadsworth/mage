@@ -5,7 +5,7 @@ import mage.game.Game;
 import mage.game.permanent.Permanent;
 import mage.player.ai.MCTSPlayer.NextAction;
 import mage.players.Player;
-import mage.util.RandomUtil;
+import java.util.Random;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -28,17 +28,37 @@ final class MCTSExecutor {
     private final Map<String, String> examples = new HashMap<>();
     private List<String> line;
     private final Map<String, Integer> horizons = new HashMap<>();
-    private final long budget;
+    private long budget;
+    private long ceiling;
+    private boolean stoppedEarly;
+    private boolean extended;
+
+    MCTSExecutor withReserve(long remaining) {
+        ceiling = Math.min(remaining, budget + budget / 2);
+        return this;
+    }
     private final MCTSNode root = new MCTSNode(null);
     private MCTSNode cursor;
     private long start;
     private int decisions;
     private int firstTurn;
     private boolean rollout;
+    private boolean interrupted;
+    private boolean quick;
+    private int turnLimit;
+    private Random random;
+    private AdaptiveSearch adaptive;
+    private final java.util.Set<String> uncertain = new java.util.HashSet<>();
+
+    void requireEvidence(PriorityNextAction move) {
+        uncertain.add(move.key);
+    }
+
     private CombatProbe probe;
     private DecisionLog log;
     private MaterialReview review;
     private String plannedAttack;
+    private String rolloutAttack;
     private final Map<String, Double> immediate = new HashMap<>();
     private List<MCTSNodeNextAction> candidates = new ArrayList<>();
     private String defensiveReply;
@@ -49,7 +69,7 @@ final class MCTSExecutor {
         continuations.put(move.key, attack);
     }
 
-    String tryAttack(Game game, long started, long allowance) {
+    String tryAttack(Game game, long started, long allowance, UUID required) {
         List<MCTSNodeNextAction> attacks = SelectAttackersNextAction.choices((MCTSPlayer) game.getPlayer(actor), game);
         attacks.sort(java.util.Comparator.comparingInt(m -> ((SelectAttackersNextAction) m).size()));
         if (attacks.size() <= 1) {
@@ -58,7 +78,7 @@ final class MCTSExecutor {
         probe = new CombatProbe(this, actor, game, started, allowance);
         try {
             probe.screen(attacks, new HashMap<>());
-            return probe.bestAttack(attacks);
+            return probe.bestAttack(attacks, required);
         } finally {
             probe = null;
         }
@@ -109,11 +129,11 @@ final class MCTSExecutor {
             if (selected != null && continuations.containsKey(selected.key)) {
                 ((PriorityNextAction) selected).plannedAttack = continuations.get(selected.key);
             }
-            status = expired() ? "deadline" : root.visits() == 0 ? "forced/filtered" : "searched";
+            status = stoppedEarly ? "clear" : expired() ? "deadline" : root.visits() == 0 ? "forced/filtered" : "searched";
             return selected;
         } finally {
             if (log != null) {
-                log.write(live, root, candidates, selected, status);
+                log.write(live, root, candidates, selected, status + (extended ? " extended" : "") + (adaptive == null ? "" : adaptive.summary()), adaptive);
             }
         }
     }
@@ -171,77 +191,63 @@ final class MCTSExecutor {
             moves.sort(java.util.Comparator.comparing(MCTSNodeNextAction::isPass).reversed());
         }
         preferIntent(player, moves);
-        int startingLife = live.getPlayer(actor).getLife();
-        for (int i = 0; i < iterations && !moves.isEmpty() && !expired(); i++) {
-            Game sim = i == 0 ? initial : sample(live);
-            MCTSNodeNextAction move = root.select(moves, true);
-            defensiveReply = replies.get(move.key);
-            cursor = root.child(move.key);
-            rollout = cursor.visits() == 0;
-            decisions = 0;
-            actions = decision == NextAction.PRIORITY && !move.isPass() ? 1 : 0;
-            furthest = 1;
-            line = plan != null && live instanceof AiAnalysis ? new ArrayList<>() : null;
-            Player current = sim.getPlayer(actor);
-            if (!move.apply(current, sim)) {
-                moves.remove(move);
-                continue;
-            }
-            boolean paidLife = costly(move) && current.getLife() < startingLife;
-            if (paidLife && current.getLife() <= 0) {
-                moves.remove(move);
-                continue;
-            }
-            boolean critical = paidLife && current.getLife() <= 3;
-            if (decision == NextAction.SELECT_BLOCKERS
-                    && !CombatProbe.validBlocks(sim, current)) {
-                moves.remove(move);
-                continue;
-            }
-            // The live callback is already inside the step. Resume after the
-            // declaration instead of running the beginning of combat twice.
-            sim.pause();
-            sim.resume();
-            if (sim.getTotalErrorsCount() != live.getTotalErrorsCount()) {
-                continue;
-            }
-            double reward = evaluate(sim);
-            if (combat != null) {
-                reward = combat.adjust(move, reward);
-            } else if (reward > 0 && reward < 1) {
-                // Give a small preference to a verified gain now over relying
-                // on a future opportunity to make the same play.
-                reward = Math.min(0.99, reward + Math.min(0.02, 0.005 * immediate.getOrDefault(move.key, 0.0)));
-            }
-            if (plan != null) {
-                horizons.merge(move.key, furthest, Math::max);
-                if (line != null) {
-                    recordChoice((ComputerPlayer) sim.getPlayer(actor));
-                    if (!line.isEmpty()) {
-                        examples.putIfAbsent(move.key, String.join(" -> ", line));
+        if (moves.size() == 1) {
+            return moves.get(0);
+        }
+        adaptive = new AdaptiveSearch(moves);
+        // Retain a reserve for contested positions, including responses on
+        // the opponent's turn. Forced decisions never draw on it.
+        if (ceiling > budget && (combat != null || moves.size() > 3
+                || !live.getStack().isEmpty() || !continuations.isEmpty()
+                || moves.stream().anyMatch(MCTSExecutor::costly))) {
+            budget = ceiling;
+            extended = true;
+        }
+        int attempts = 0;
+        while (attempts < iterations && !expired()) {
+            long roundStart = System.nanoTime();
+            turnLimit = adaptive.depth(plan == null ? 1 : plan.turns, budget - (roundStart - start));
+            quick = attempts == 0;
+            Game world = quick ? initial : sample(live);
+            long seed = java.util.concurrent.ThreadLocalRandom.current().nextLong();
+            double baseline = Double.NaN;
+            int completed = 0;
+            for (MCTSNodeNextAction move : adaptive.round()) {
+                if (expired() || attempts >= iterations) {
+                    break;
+                }
+                attempts++;
+                // Every branch starts from a fresh copy of this round's hidden
+                // cards. Share rollout draws, never a mutable game or player.
+                random = new Random(seed);
+                Game sim = world.createSimulationForAI();
+                sim.setGameOptions(world.getOptions().copy());
+                double value = simulate(live, decision, combat, move, sim);
+                if (move == adaptive.reference()) {
+                    baseline = value;
+                    if (Double.isNaN(value)) {
+                        break;
                     }
+                } else if (!Double.isNaN(value)) {
+                    adaptive.record(move, value, baseline, turnLimit);
+                    completed++;
                 }
             }
-            // Require a demonstrated win to spend the last few points of life.
-            cursor.backpropagate(critical && reward < 1 ? 0 : reward);
+            if (completed == 0) {
+                break;
+            }
+            adaptive.finish(System.nanoTime() - roundStart, turnLimit);
+            if (adaptive.settled()) {
+                stoppedEarly = true;
+                break;
+            }
+            if (ceiling > budget && adaptive.needsReserve()) {
+                budget = ceiling;
+                extended = true;
+            }
         }
-        MCTSNodeNextAction pass = moves.stream().filter(MCTSNodeNextAction::isPass).findFirst().orElse(null);
-        if (pass != null) {
-            MCTSNode baseline = root.child(pass.key);
-            // Spending mana on an opponent's permanent also needs evidence against passing.
-            moves.removeIf(move -> {
-                if (!costly(move) && !((PriorityNextAction) move).usesRivalPermanent(actor, live)) {
-                    return false;
-                }
-                MCTSNode node = root.child(move.key);
-                if (!worthPayment(node, baseline) || plan != null && node.visits() < 2 && node.mean() < 1) {
-                    note(live, move, "insufficient gain vs pass");
-                    return true;
-                }
-                return false;
-            });
-        }
-        MCTSNodeNextAction selected = root.best(moves);
+        MCTSNodeNextAction selected = choose(moves, combat, live);
+
         if (decision == NextAction.SELECT_ATTACKERS && selected != null && combat != null
                 && ((SelectAttackersNextAction) selected).size() == 0) {
             // A prior pump is not a command to attack. Recheck legality, blocks
@@ -274,6 +280,102 @@ final class MCTSExecutor {
             return choice;
         }
         return selected;
+    }
+
+    private MCTSNodeNextAction choose(List<MCTSNodeNextAction> moves, CombatProbe combat, Game game) {
+        MCTSNodeNextAction best = adaptive.reference();
+        if (root.child(best.key).visits() == 0) {
+            return combat == null || game instanceof AiAnalysis ? null : best;
+        }
+        double lead = 0;
+        for (MCTSNodeNextAction move : moves) {
+            if (move == adaptive.reference()) {
+                continue;
+            }
+            AdaptiveSearch.Evidence e = adaptive.stats(move);
+            if (e.count == 0 || e.mean <= 0) {
+                continue;
+            }
+            if (uncertain.contains(move.key) && (!e.convincing() || e.mean < 0.04)) {
+                note(game, move, "no visible effect and no reliable follow-up");
+                continue;
+            }
+            boolean demonstrated = immediate.containsKey(move.key) || continuations.containsKey(move.key)
+                    || root.child(move.key).mean() == 1 && e.count >= 3;
+            boolean risky = costly(move) || move instanceof PriorityNextAction
+                    && ((PriorityNextAction) move).usesRivalPermanent(actor, game);
+            boolean land = move instanceof PriorityNextAction
+                    && ((PriorityNextAction) move).ability() instanceof mage.abilities.PlayLandAbility;
+            if (!land && e.count < (risky ? 3 : 2)) {
+                note(game, move, "too few paired samples");
+                continue;
+            }
+            if (!demonstrated && (risky || combat != null && combat.preferred(adaptive.reference(), move))
+                    && !e.convincing()) {
+                note(game, move, "insufficient paired evidence");
+                continue;
+            }
+            double score = e.mean - (demonstrated ? 0 : e.margin() * 0.5);
+            if (score > lead) {
+                lead = score;
+                best = move;
+            }
+        }
+        return best;
+    }
+
+    private double simulate(Game live, NextAction decision, CombatProbe combat,
+                            MCTSNodeNextAction move, Game sim) {
+        interrupted = false;
+        rolloutAttack = continuations.get(move.key);
+        defensiveReply = replies.get(move.key);
+        cursor = root.child(move.key);
+        rollout = cursor.visits() == 0;
+        decisions = 0;
+        actions = decision == NextAction.PRIORITY && !move.isPass() ? 1 : 0;
+        furthest = 1;
+        line = plan != null && live instanceof AiAnalysis ? new ArrayList<>() : null;
+        Player current = sim.getPlayer(actor);
+        if (!move.apply(current, sim)) {
+            return Double.NaN;
+        }
+        boolean paidLife = costly(move) && current.getLife() < live.getPlayer(actor).getLife();
+        if (paidLife && current.getLife() <= 0) {
+            return Double.NaN;
+        }
+        boolean critical = paidLife && current.getLife() <= 3;
+        if (decision == NextAction.SELECT_BLOCKERS
+                && !CombatProbe.validBlocks(sim, current)) {
+            return Double.NaN;
+        }
+        // The live callback is already inside the step. Resume after the
+        // declaration instead of running the beginning of combat twice.
+        sim.pause();
+        sim.resume();
+        if (interrupted || sim.getTotalErrorsCount() != live.getTotalErrorsCount()) {
+            return Double.NaN;
+        }
+        double reward = evaluate(sim);
+        if (combat != null) {
+            reward = combat.adjust(move, reward);
+        } else if (reward > 0 && reward < 1) {
+            // Give a small preference to a verified gain now over relying
+            // on a future opportunity to make the same play.
+            reward = Math.min(0.99, reward + Math.min(0.02, 0.005 * immediate.getOrDefault(move.key, 0.0)));
+        }
+        if (plan != null) {
+            horizons.merge(move.key, furthest, Math::max);
+            if (line != null) {
+                recordChoice((ComputerPlayer) sim.getPlayer(actor));
+                if (!line.isEmpty()) {
+                    examples.putIfAbsent(move.key, String.join(" -> ", line));
+                }
+            }
+        }
+        // Require a demonstrated win to spend the last few points of life.
+        double value = critical && reward < 1 ? 0 : reward;
+        cursor.backpropagate(value);
+        return value;
     }
 
     private static boolean costly(MCTSNodeNextAction move) {
@@ -323,14 +425,19 @@ final class MCTSExecutor {
         if (review != null) {
             return review.decide(player, sim, decision);
         }
-        int turns = plan == null ? 1 : plan.turns;
+        int turns = turnLimit;
         int offset = sim.getTurnNum() - firstTurn;
-        if (expired() || ++decisions > MAX_DECISIONS * turns || offset >= turns) {
+        if (offset >= turns) {
+            sim.pause();
+            return false;
+        }
+        if (expired() || ++decisions > MAX_DECISIONS * turns) {
+            interrupted = true;
             sim.pause();
             return false;
         }
         furthest = Math.max(furthest, offset + 1);
-        if (plan != null && actions >= plan.actions && decision == NextAction.PRIORITY) {
+        if ((quick || plan != null && actions >= plan.actions) && decision == NextAction.PRIORITY) {
             player.pass(sim);
             return false;
         }
@@ -349,6 +456,20 @@ final class MCTSExecutor {
             return false;
         }
         MCTSNodeNextAction move;
+        if (decision == NextAction.SELECT_ATTACKERS && rolloutAttack != null
+                && actor.equals(player.getId()) && sim.getTurnNum() == firstTurn) {
+            String intent = rolloutAttack;
+            rolloutAttack = null;
+            // Use the projected line in the baseline rollout. Subsequent tree
+            // searches still explore alternatives when the position changes.
+            if (quick || rollout) {
+                for (MCTSNodeNextAction option : moves) {
+                    if (option.key.equals(intent)) {
+                        return option.apply(player, sim);
+                    }
+                }
+            }
+        }
         if (decision == NextAction.SELECT_BLOCKERS && defensiveReply != null) {
             String reply = defensiveReply;
             defensiveReply = null;
@@ -365,7 +486,7 @@ final class MCTSExecutor {
             if (decision == NextAction.PRIORITY) {
                 moves.removeIf(MCTSExecutor::costly);
             }
-            move = moves.get(RandomUtil.nextInt(moves.size()));
+            move = moves.get(random.nextInt(moves.size()));
             if (player.intendedCard() != null) {
                 for (MCTSNodeNextAction option : moves) {
                     if (option.key.contains("/activate/" + player.intendedCard() + "/")) {

@@ -34,6 +34,10 @@ final class SelectAttackersNextAction extends MCTSNodeNextAction {
         return result;
     }
 
+    boolean includes(UUID creature) {
+        return attacks.containsKey(creature);
+    }
+
     int size() {
         return attacks.size();
     }

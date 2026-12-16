@@ -50,14 +50,19 @@ final class DecisionLog {
     }
 
     void write(Game game, MCTSNode root, List<MCTSNodeNextAction> options, MCTSNodeNextAction choice, String status) {
+        write(game, root, options, choice, status, null);
+    }
+
+    void write(Game game, MCTSNode root, List<MCTSNodeNextAction> options, MCTSNodeNextAction choice,
+               String status, AdaptiveSearch comparisons) {
         try {
             long elapsed = System.nanoTime() - start;
             List<MCTSNodeNextAction> sorted = new ArrayList<>(options);
+            sorted.sort(Comparator.<MCTSNodeNextAction>comparingInt(m -> root.child(m.key).visits())
+                    .thenComparingDouble(m -> root.child(m.key).mean()).reversed());
             if (choice != null && sorted.remove(choice)) {
                 sorted.add(0, choice);
             }
-            sorted.sort(Comparator.<MCTSNodeNextAction>comparingInt(m -> root.child(m.key).visits())
-                    .thenComparingDouble(m -> root.child(m.key).mean()).reversed());
             StringBuilder text = new StringBuilder(String.format(Locale.ROOT,
                     "%s T%d %s %s [%s] %s %.2fms simulations=%d probes=%d candidates=%d %s%n",
                     Instant.now(), game.getTurnNum(), game.getTurnStepType(), clean(game.getPlayer(actor).getName()),
@@ -69,8 +74,14 @@ final class DecisionLog {
                 if (rank >= 5 || node.visits() == 0) {
                     break;
                 }
-                text.append(String.format(Locale.ROOT, "  %d. mean=%.4f visits=%d %s%n",
-                        ++rank, node.mean(), node.visits(), clean(option.describe(game))));
+                String evidence = "";
+                if (comparisons != null) {
+                    AdaptiveSearch.Evidence e = comparisons.stats(option);
+                    evidence = option == comparisons.reference() ? "reference "
+                            : String.format(Locale.ROOT, "pairs=%d delta=%+.4f margin=%.4f ", e.count, e.mean, e.margin());
+                }
+                text.append(String.format(Locale.ROOT, "  %d. mean=%.4f visits=%d %s%s%n",
+                        ++rank, node.mean(), node.visits(), evidence, clean(option.describe(game))));
             }
             for (String note : notes) {
                 text.append("  review: ").append(clean(note)).append('\n');
@@ -84,7 +95,19 @@ final class DecisionLog {
         }
     }
 
+    static void execution(Game game, UUID actor, String result) {
+        try {
+            Path dir = Paths.get("ai-decisions");
+            Files.createDirectories(dir);
+            String line = "  execution: [" + actor.toString().substring(0, 8) + "] " + clean(result) + System.lineSeparator();
+            Files.write(dir.resolve(game.getId() + ".log"), line.getBytes(StandardCharsets.UTF_8),
+                    StandardOpenOption.CREATE, StandardOpenOption.APPEND);
+        } catch (IOException | RuntimeException ex) {
+            LOG.warn("Could not record Monte Carlo execution", ex);
+        }
+    }
+
     private static String clean(String text) {
-        return text.replace('\r', ' ').replace('\n', ' ');
+        return text.replaceAll("<[^>]*>", "").replace('\r', ' ').replace('\n', ' ');
     }
 }

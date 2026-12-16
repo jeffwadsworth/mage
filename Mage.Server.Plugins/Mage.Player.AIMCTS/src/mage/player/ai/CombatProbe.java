@@ -32,6 +32,26 @@ final class CombatProbe {
     private double baseline = Double.NaN;
     private boolean finished;
 
+    // Only short-circuit an actual game win with no blocking choice. A
+    // truncated enumeration or an optimistic score cannot certify lethal.
+    MCTSNodeNextAction openLethal(List<MCTSNodeNextAction> moves) {
+        UUID defender = initial.getOpponents(actor, true).iterator().next();
+        int life = initial.getPlayer(defender).getLife();
+        List<MCTSNodeNextAction> order = new ArrayList<>(moves);
+        order.sort(java.util.Comparator.comparingInt(m -> ((SelectAttackersNextAction) m).size()));
+        for (MCTSNodeNextAction move : order) {
+            if (expired() || remaining <= 0) {
+                break;
+            }
+            SelectAttackersNextAction attack = (SelectAttackersNextAction) move;
+            if (attack.size() > 0 && attack.powerAgainst(initial, defender) >= life
+                    && play(attack, 0, -1) == 1 && blockCount == 1 && !expired()) {
+                return attack;
+            }
+        }
+        return null;
+    }
+
     boolean improved(String key) {
         return scores.containsKey(key) && scores.get(key) > baseline;
     }

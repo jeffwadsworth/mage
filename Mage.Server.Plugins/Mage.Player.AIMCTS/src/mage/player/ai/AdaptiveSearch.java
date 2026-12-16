@@ -28,6 +28,10 @@ final class AdaptiveSearch {
             return Math.max(0.025 / Math.sqrt(Math.max(1, count)), error());
         }
 
+        boolean supportsSpending() {
+            return count >= 2 && mean > margin();
+        }
+
         boolean convincing() {
             return count >= 3 && mean > margin();
         }
@@ -104,7 +108,8 @@ final class AdaptiveSearch {
         // setup may only recover its cost on the next turn.
         active.subList(2, active.size()).removeIf(move -> {
             Evidence e = stats(move);
-            return e.count >= 2 && e.mean + e.margin() < floor;
+            return e.count >= 2 && e.mean + e.margin() < floor
+                    || e.count >= 3 && e.mean + 2 * e.margin() < Math.max(0, best.mean - 2 * best.margin());
         });
     }
 
@@ -113,6 +118,14 @@ final class AdaptiveSearch {
     boolean settled() {
         if (rounds < 3 || active.size() < 2) {
             return false;
+        }
+        // Exact ties across several independently sampled worlds do not
+        // justify spending the remainder of the turn budget.
+        if (rounds >= 5 && active.subList(1, active.size()).stream().allMatch(move -> {
+            Evidence e = stats(move);
+            return e.count >= 5 && e.mean == 0 && e.error() == 0;
+        })) {
+            return true;
         }
         double lower = 0;
         double upper = Double.NEGATIVE_INFINITY;

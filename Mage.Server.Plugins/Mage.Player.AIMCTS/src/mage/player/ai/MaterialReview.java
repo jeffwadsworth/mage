@@ -35,6 +35,18 @@ final class MaterialReview {
     private boolean advanceToAttack;
     private Game passed;
     private boolean checkedPass;
+    private boolean throughDamage;
+    private Game combatPass;
+    private boolean checkedCombat;
+
+    Game toAttackers() {
+        advanceToAttack = true;
+        throughDamage = false;
+        Game game = settle(null);
+        advanceToAttack = false;
+        return settled && game != null && !expired() && game.getTotalErrorsCount() == initial.getTotalErrorsCount()
+                ? game : null;
+    }
 
     MaterialReview(MCTSExecutor search, Game initial, UUID actor, long start, long allowance) {
         this.search = search;
@@ -72,6 +84,8 @@ final class MaterialReview {
     }
 
     private String reason(PriorityNextAction move, boolean root) {
+        throughDamage = false;
+        advanceToAttack = false;
         ActivatedAbility ability = move.ability();
         if (move.isPass() || ability instanceof PlayLandAbility) {
             return null;
@@ -89,12 +103,27 @@ final class MaterialReview {
             return "benefit to rival";
         }
         boolean responding = !initial.getStack().isEmpty();
-        if (responding && !(temporary && grant)) {
+        boolean shield = temporary && (effect.getOutcome() == mage.constants.Outcome.Regenerate
+                || effect.getOutcome() == mage.constants.Outcome.PreventDamage);
+        boolean damagePending = initial.getTurnStepType() == PhaseStep.DECLARE_BLOCKERS
+                || initial.getTurnStepType() == PhaseStep.FIRST_COMBAT_DAMAGE;
+        if (shield && !responding && !damagePending) {
+            return "no pending damage or destruction";
+        }
+        if (responding && !(temporary && grant) && !shield) {
             return null;
         }
         // Resolve the existing stack first on a sibling copy. An unrelated
         // spell on the stack is not by itself a threat to the target.
-        if (responding && !checkedPass) {
+        throughDamage = damagePending && (shield || temporary && grant);
+        if (throughDamage && !checkedCombat) {
+            checkedCombat = true;
+            Game result = settle(null);
+            if (result != null && settled && result.getTotalErrorsCount() == initial.getTotalErrorsCount()) {
+                combatPass = result;
+            }
+        }
+        if (responding && !throughDamage && !checkedPass) {
             checkedPass = true;
             advanceToAttack = false;
             Game result = settle(null);
@@ -103,8 +132,9 @@ final class MaterialReview {
                 passed = result;
             }
         }
-        if (responding && passed == null) {
-            return null;
+        Game baseline = throughDamage ? combatPass : responding ? passed : initial;
+        if (baseline == null) {
+            return shield ? "unverified defensive effect" : null;
         }
         boolean preview = root && move.alternate() && ability instanceof SpellAbility
                 && initial.getCard(ability.getSourceId()) != null && initial.getCard(ability.getSourceId()).isCreature(initial);
@@ -116,17 +146,23 @@ final class MaterialReview {
         }
         boolean sacrifice = ability.getCosts().stream().anyMatch(SacrificeCost.class::isInstance);
         boolean spell = ability instanceof SpellAbility;
-        if (!preview && !sacrifice && !friendly && !grant && (!spell || initial.getCard(ability.getSourceId()) == null
+        if (!shield && !preview && !sacrifice && !friendly && !grant && (!spell || initial.getCard(ability.getSourceId()) == null
                 || initial.getCard(ability.getSourceId()).isPermanent(initial))) {
             return null;
         }
         Game after = settle(move);
         if (after == null) {
+            if (shield) {
+                return "defensive effect could not be verified";
+            }
             return preview ? "alternative cost could not be verified" : null;
         }
         if (advanceToAttack && !settled && after.getTurnStepType() == PhaseStep.POSTCOMBAT_MAIN
                 && !expired() && !after.checkIfGameIsOver()) {
             return "no attackers after team boost";
+        }
+        if (shield && !settled && !after.checkIfGameIsOver()) {
+            return "defensive resolution incomplete";
         }
         if (!settled || after.checkIfGameIsOver() || after.getTotalErrorsCount() != initial.getTotalErrorsCount()) {
             return null;
@@ -175,9 +211,33 @@ final class MaterialReview {
         }
         UUID id = effect instanceof GainAbilitySourceEffect ? ability.getSourceId()
                 : target == null ? null : target.getId();
-        Game baseline = responding ? passed : initial;
+        if (shield) {
+            if (savedMaterial(baseline, after)) {
+                search.gain(move, 3);
+                return null;
+            }
+            return "no damage or loss prevented";
+        }
         Permanent old = id == null ? null : baseline.getPermanent(id);
         Permanent now = id == null ? null : after.getPermanent(id);
+        if (temporary && grant && id != null && (responding || throughDamage)) {
+            Permanent original = initial.getPermanent(id);
+            // A creature that blinked has changed zones even if its UUID survived.
+            boolean kept = original != null && now != null && actor.equals(now.getControllerId())
+                    && initial.getState().getZoneChangeCounter(id) == after.getState().getZoneChangeCounter(id);
+            if (!kept && original != null && actor.equals(original.getControllerId())) {
+                return "temporary grant did not preserve target";
+            }
+            if (kept && (old == null || !actor.equals(old.getControllerId())
+                    || baseline.getState().getZoneChangeCounter(id) != initial.getState().getZoneChangeCounter(id))) {
+                search.gain(move, 3);
+                return null;
+            }
+            if (kept && now.hasAbility(IndestructibleAbility.getInstance(), after)
+                    && !original.hasAbility(IndestructibleAbility.getInstance(), initial)) {
+                return "indestructibility prevented no loss";
+            }
+        }
         if (responding && (old == null || now == null || !old.getControllerId().equals(now.getControllerId())
                 || old.getDamage() != now.getDamage())) {
             // Passing loses or changes the target. Keep the potential save.
@@ -211,7 +271,7 @@ final class MaterialReview {
             }
             if (now.hasAbility(IndestructibleAbility.getInstance(), after)
                     && !old.hasAbility(IndestructibleAbility.getInstance(), baseline)
-                    && !inCombat(initial)) {
+                    && !damagePending) {
                 return "no immediate threat for temporary protection";
             }
         }
@@ -246,6 +306,22 @@ final class MaterialReview {
             return String.format(java.util.Locale.ROOT, "material loss %.2f", net);
         }
         return null;
+    }
+
+    private boolean savedMaterial(Game before, Game after) {
+        if (after.getPlayer(actor).getLife() > before.getPlayer(actor).getLife()) {
+            return true;
+        }
+        for (Permanent p : initial.getBattlefield().getAllActivePermanents(actor)) {
+            Permanent old = before.getPermanent(p.getId());
+            Permanent now = after.getPermanent(p.getId());
+            if (now != null && actor.equals(now.getControllerId())
+                    && initial.getState().getZoneChangeCounter(p.getId()) == after.getState().getZoneChangeCounter(p.getId())
+                    && (old == null || old.getDamage() > now.getDamage())) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private boolean changesBlocks(Game before, Game after, Permanent old, Permanent now) {
@@ -350,6 +426,10 @@ final class MaterialReview {
         if (decision != NextAction.PRIORITY || expired() || ++steps > 32
                 || game.getTurnNum() != initial.getTurnNum()) {
             game.pause();
+            return false;
+        }
+        if (throughDamage && game.getTurnStepType().isBefore(PhaseStep.END_COMBAT)) {
+            player.pass(game);
             return false;
         }
         if (!advanceToAttack && game.getStack().isEmpty()) {

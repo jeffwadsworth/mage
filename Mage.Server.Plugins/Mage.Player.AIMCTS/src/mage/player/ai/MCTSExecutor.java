@@ -138,6 +138,18 @@ final class MCTSExecutor {
         }
     }
 
+    private MCTSNodeNextAction openLethal(Game game, List<MCTSNodeNextAction> attacks) {
+        if (!game.getCombat().getGroups().isEmpty() || game.getOpponents(actor, true).size() != 1) {
+            return null;
+        }
+        probe = new CombatProbe(this, actor, game, start, budget / 6);
+        try {
+            return probe.openLethal(attacks);
+        } finally {
+            probe = null;
+        }
+    }
+
     private MCTSNodeNextAction run(Game live, NextAction decision) {
         start = System.nanoTime();
         firstTurn = live.getTurnNum();
@@ -157,6 +169,33 @@ final class MCTSExecutor {
             });
         }
         if (moves.size() > 1 && decision == NextAction.PRIORITY) {
+            // Check for an existing finish before paying for another action.
+            // This line assumes priority passes. Recompute it at declaration
+            // so an intervening response can change the actual attackers.
+            if (initial.getStack().isEmpty() && actor.equals(initial.getActivePlayerId())
+                    && initial.getTurnStepType().isBefore(mage.constants.PhaseStep.DECLARE_ATTACKERS)
+                    && initial.getOpponents(actor, true).size() == 1
+                    && initial.getBattlefield().getAllActivePermanents(actor).stream()
+                    .filter(p -> p.isCreature(initial) && !p.isTapped())
+                    .mapToInt(p -> Math.max(0, p.getPower().getValue())).sum()
+                    >= initial.getPlayer(initial.getOpponents(actor, true).iterator().next()).getLife()) {
+                review = new MaterialReview(this, initial, actor, start, budget / 6);
+                Game combatState;
+                try {
+                    combatState = review.toAttackers();
+                } finally {
+                    review = null;
+                }
+                if (combatState != null && openLethal(combatState, SelectAttackersNextAction.choices(
+                        (MCTSPlayer) combatState.getPlayer(actor), combatState)) != null) {
+                    for (MCTSNodeNextAction option : moves) {
+                        if (option.isPass()) {
+                            note(initial, option, "open lethal if priority passes");
+                            return option;
+                        }
+                    }
+                }
+            }
             review = new MaterialReview(this, initial, actor, start, budget / 3);
             try {
                 moves.removeIf(move -> review.hold((PriorityNextAction) move));
@@ -169,6 +208,13 @@ final class MCTSExecutor {
         }
         CombatProbe combat = null;
         if (decision != NextAction.PRIORITY && live.getOpponents(actor, true).size() == 1) {
+            if (decision == NextAction.SELECT_ATTACKERS) {
+                MCTSNodeNextAction lethal = openLethal(initial, moves);
+                if (lethal != null) {
+                    note(initial, lethal, "open lethal verified through combat");
+                    return lethal;
+                }
+            }
             probe = new CombatProbe(this, actor, initial, start, budget / 3);
             combat = probe;
             try {
@@ -212,7 +258,8 @@ final class MCTSExecutor {
             long seed = java.util.concurrent.ThreadLocalRandom.current().nextLong();
             double baseline = Double.NaN;
             int completed = 0;
-            for (MCTSNodeNextAction move : adaptive.round()) {
+            List<MCTSNodeNextAction> round = adaptive.round();
+            for (MCTSNodeNextAction move : round) {
                 if (expired() || attempts >= iterations) {
                     break;
                 }
@@ -220,8 +267,12 @@ final class MCTSExecutor {
                 // Every branch starts from a fresh copy of this round's hidden
                 // cards. Share rollout draws, never a mutable game or player.
                 random = new Random(seed);
-                Game sim = world.createSimulationForAI();
-                sim.setGameOptions(world.getOptions().copy());
+                // The last branch owns this disposable sampled world. No other
+                // branch can observe its mutations. Keep the initial probe intact.
+                Game sim = !quick && move == round.get(round.size() - 1) ? world : world.createSimulationForAI();
+                if (sim != world) {
+                    sim.setGameOptions(world.getOptions().copy());
+                }
                 double value = simulate(live, decision, combat, move, sim);
                 if (move == adaptive.reference()) {
                     baseline = value;
@@ -308,6 +359,10 @@ final class MCTSExecutor {
                     && ((PriorityNextAction) move).ability() instanceof mage.abilities.PlayLandAbility;
             if (!land && e.count < (risky ? 3 : 2)) {
                 note(game, move, "too few paired samples");
+                continue;
+            }
+            if (!land && !demonstrated && move instanceof PriorityNextAction && !e.supportsSpending()) {
+                note(game, move, "gain within sampling uncertainty");
                 continue;
             }
             if (!demonstrated && (risky || combat != null && combat.preferred(adaptive.reference(), move))

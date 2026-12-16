@@ -194,4 +194,127 @@ public class MonteAdaptiveTest extends CardTestPlayerBaseWithMonteCarloAIHelps {
         assertPermanentCount(playerA, "Craw Wurm", 1);
         assertHandCount(playerA, "Ephemeral Shields", 1);
     }
+
+    @Test
+    public void removeLargerEvenArmy() {
+        addCard(Zone.BATTLEFIELD, playerA, "Swamp", 4);
+        addCard(Zone.HAND, playerA, "Extinction Event");
+        addCard(Zone.BATTLEFIELD, playerB, "Grizzly Bears", 4);
+        addCard(Zone.BATTLEFIELD, playerB, "Serra Angel");
+        mainPhase();
+        assertExileCount(playerB, "Grizzly Bears", 4);
+        assertPermanentCount(playerB, "Serra Angel", 1);
+    }
+
+    @Test
+    public void preserveOwnEvenArmy() {
+        addCard(Zone.BATTLEFIELD, playerA, "Swamp", 4);
+        addCard(Zone.HAND, playerA, "Extinction Event");
+        addCard(Zone.BATTLEFIELD, playerA, "Grizzly Bears", 2);
+        addCard(Zone.BATTLEFIELD, playerB, "Serra Angel", 2);
+        mainPhase();
+        assertExileCount(playerB, "Serra Angel", 2);
+        assertPermanentCount(playerA, "Grizzly Bears", 2);
+    }
+
+    @Test
+    public void keepOnlyFlyingBlockerAgainstTappedAttacker() {
+        setLife(playerA, 3);
+        addCard(Zone.BATTLEFIELD, playerA, "Wild Griffin");
+        addCard(Zone.BATTLEFIELD, playerB, "Nightmare Shepherd", 1, true);
+        aiPlayStep(1, PhaseStep.DECLARE_ATTACKERS, playerA);
+        setStopAt(1, PhaseStep.END_TURN);
+        execute();
+        assertTapped("Wild Griffin", false);
+        assertLife(playerB, 20);
+    }
+
+    @Test
+    public void oneLifeIsNotWorthTappingOnlyBlocker() {
+        setLife(playerA, 4);
+        addCard(Zone.BATTLEFIELD, playerA, "Stone Haven Medic");
+        addCard(Zone.BATTLEFIELD, playerA, "Plains");
+        addCard(Zone.BATTLEFIELD, playerB, "Pitiless Horde", 1, true);
+        mainPhase();
+        assertTapped("Stone Haven Medic", false);
+        assertLife(playerA, 4);
+    }
+
+    @Test
+    public void attackForLethalBeforeCounterattack() {
+        setLife(playerA, 3);
+        setLife(playerB, 2);
+        addCard(Zone.BATTLEFIELD, playerA, "Wild Griffin");
+        addCard(Zone.BATTLEFIELD, playerB, "Nightmare Shepherd", 1, true);
+        aiPlayStep(1, PhaseStep.DECLARE_ATTACKERS, playerA);
+        setStopAt(1, PhaseStep.END_TURN);
+        execute();
+        assertWonTheGame(playerA);
+    }
+
+    @Test
+    public void saveBlockerEvenWhenSacrificeWouldGainLife() {
+        setLife(playerA, 3);
+        addCard(Zone.BATTLEFIELD, playerA, "Brindle Boar");
+        addCard(Zone.BATTLEFIELD, playerB, "Enormous Baloth", 1, true);
+        mainPhase();
+        assertPermanentCount(playerA, "Brindle Boar", 1);
+    }
+
+    @Test
+    public void castBlockerWhenPassingWouldLose() {
+        setLife(playerA, 2);
+        addCard(Zone.BATTLEFIELD, playerA, "Forest", 2);
+        addCard(Zone.HAND, playerA, "Grizzly Bears");
+        addCard(Zone.BATTLEFIELD, playerB, "Craw Wurm", 1, true);
+        mainPhase();
+        assertPermanentCount(playerA, "Grizzly Bears", 1);
+    }
+
+    @Test
+    public void vigilanceLeavesBlockerAvailable() {
+        setLife(playerA, 2);
+        addCard(Zone.BATTLEFIELD, playerA, "Serra Angel");
+        addCard(Zone.BATTLEFIELD, playerB, "Nightmare Shepherd", 1, true);
+        aiPlayStep(1, PhaseStep.DECLARE_ATTACKERS, playerA);
+        setStopAt(1, PhaseStep.END_TURN);
+        execute();
+        assertLife(playerB, 16);
+        assertTapped("Serra Angel", false);
+    }
+
+    @Test
+    public void declineOptionalLifeGainThatWouldLoseLife() {
+        addCard(Zone.BATTLEFIELD, playerA, "Tainted Remedy");
+        addCard(Zone.BATTLEFIELD, playerA, "Forest", 2);
+        addCard(Zone.HAND, playerA, "Grizzly Bears");
+        addCard(Zone.BATTLEFIELD, playerB, "Soul's Attendant");
+        castSpell(1, PhaseStep.PRECOMBAT_MAIN, playerA, "Grizzly Bears");
+        aiPlayStep(1, PhaseStep.PRECOMBAT_MAIN, playerB);
+        setStopAt(1, PhaseStep.BEGIN_COMBAT);
+        execute();
+        assertLife(playerB, 20);
+    }
+
+    @Test
+    public void chooseColorThatReturnsOpposingArmy() {
+        addCard(Zone.BATTLEFIELD, playerA, "Island", 4);
+        addCard(Zone.BATTLEFIELD, playerA, "Serra Angel");
+        addCard(Zone.BATTLEFIELD, playerB, "Craw Wurm", 3);
+        addCard(Zone.HAND, playerA, "Wash Out");
+        mainPhase();
+        assertHandCount(playerB, "Craw Wurm", 3);
+        assertPermanentCount(playerA, "Serra Angel", 1);
+    }
+
+    @Test
+    public void chooseModeThatPreservesOwnDragons() {
+        addCard(Zone.BATTLEFIELD, playerA, "Swamp", 5);
+        addCard(Zone.BATTLEFIELD, playerA, "Shivan Dragon");
+        addCard(Zone.BATTLEFIELD, playerB, "Craw Wurm", 2);
+        addCard(Zone.HAND, playerA, "Crux of Fate");
+        mainPhase();
+        assertGraveyardCount(playerB, "Craw Wurm", 2);
+        assertPermanentCount(playerA, "Shivan Dragon", 1);
+    }
 }

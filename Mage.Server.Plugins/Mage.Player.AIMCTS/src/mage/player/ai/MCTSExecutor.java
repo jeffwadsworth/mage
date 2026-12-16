@@ -302,6 +302,20 @@ final class MCTSExecutor {
             return moves.get(0);
         }
         adaptive = new AdaptiveSearch(moves);
+        // An irreversible choice among targets needs independent comparisons.
+        // Spend the extra samples on breadth before extending the horizon.
+        int attemptLimit = iterations;
+        if (decision == NextAction.PRIORITY && moves.stream()
+                .flatMap(m -> AiAnalysis.targets(((PriorityNextAction) m).ability()).stream())
+                .distinct().limit(2).count() == 2) {
+            adaptive.prioritizeTargets();
+            attemptLimit = Math.max(iterations, Math.min(3 * moves.size(), 2 * iterations));
+            if (available > budget) {
+                ceiling = Math.max(ceiling, Math.min(available / 2, budget + budget / 2));
+                budget = ceiling;
+                extended = true;
+            }
+        }
         // Retain a reserve for contested positions, including responses on
         // the opponent's turn. Forced decisions never draw on it.
         if (ceiling > budget && (combat != null || moves.size() > 3
@@ -311,7 +325,7 @@ final class MCTSExecutor {
             extended = true;
         }
         int attempts = 0;
-        while (attempts < iterations && !expired()) {
+        while (attempts < attemptLimit && !expired()) {
             long roundStart = System.nanoTime();
             turnLimit = adaptive.depth(plan == null ? 1 : plan.turns, budget - (roundStart - start));
             quick = attempts == 0;
@@ -321,7 +335,7 @@ final class MCTSExecutor {
             int completed = 0;
             List<MCTSNodeNextAction> round = adaptive.round();
             for (MCTSNodeNextAction move : round) {
-                if (expired() || attempts >= iterations) {
+                if (expired() || attempts >= attemptLimit) {
                     break;
                 }
                 attempts++;
@@ -344,7 +358,7 @@ final class MCTSExecutor {
                     adaptive.record(move, value, baseline, turnLimit);
                     if (terminal && decision == NextAction.PRIORITY && baseline < 1
                             && live.getOpponents(actor, true).size() == 1
-                            && confirmations < 6 && attempts + 4 <= iterations && !expired()) {
+                            && confirmations < 6 && attempts + 4 <= attemptLimit && !expired()) {
                         int before = confirmations;
                         boolean won = verifyFinish(live, move);
                         attempts += 2 * (confirmations - before);
@@ -416,6 +430,10 @@ final class MCTSExecutor {
     private MCTSNodeNextAction choose(List<MCTSNodeNextAction> moves, CombatProbe combat, Game game) {
         MCTSNodeNextAction best = adaptive.reference();
         if (root.child(best.key).visits() == 0) {
+            if (best.isPass()) {
+                note(game, best, "deadline before first comparison");
+                return best;
+            }
             return combat == null || game instanceof AiAnalysis ? null : best;
         }
         double lead = 0;
@@ -437,7 +455,7 @@ final class MCTSExecutor {
                     && ((PriorityNextAction) move).usesRivalPermanent(actor, game);
             boolean land = move instanceof PriorityNextAction
                     && ((PriorityNextAction) move).ability() instanceof mage.abilities.PlayLandAbility;
-            if (!land && e.count < (risky ? 3 : 2)) {
+            if (!land && (e.count < (risky ? 3 : 2) || adaptive.needsConfirmation(move))) {
                 note(game, move, "too few paired samples");
                 continue;
             }
@@ -513,6 +531,8 @@ final class MCTSExecutor {
         if (!move.apply(current, sim)) {
             return Double.NaN;
         }
+        double coverage = decision == NextAction.PRIORITY && !move.isPass()
+                ? lostCoverage(live, sim, actor) : 0;
         boolean paidLife = costly(move) && current.getLife() < live.getPlayer(actor).getLife();
         if (paidLife && current.getLife() <= 0) {
             return Double.NaN;
@@ -536,7 +556,8 @@ final class MCTSExecutor {
         } else if (reward > 0 && reward < 1) {
             // Give a small preference to a verified gain now over relying
             // on a future opportunity to make the same play.
-            reward = Math.min(0.99, reward + Math.min(0.02, 0.005 * immediate.getOrDefault(move.key, 0.0)));
+            reward = Math.max(0.001, Math.min(0.99, reward - coverage
+                    + Math.min(0.02, 0.005 * immediate.getOrDefault(move.key, 0.0))));
         }
         if (plan != null) {
             horizons.merge(move.key, furthest, Math::max);
@@ -747,6 +768,91 @@ final class MCTSExecutor {
                 + Math.max(0, life - 20) * 0.25;
     }
 
+    // Estimate continuing benefits from live abilities, not printed card text.
+    // Count a role once even when several abilities provide the same reward.
+    static double recurring(Permanent source, Game game, int creatures) {
+        boolean team = false, income = false, drain = false;
+        for (mage.abilities.Ability ability : source.getAbilities(game)) {
+            if (ability instanceof mage.abilities.keyword.LifelinkAbility) {
+                drain = true;
+            }
+            if (!(ability instanceof mage.abilities.TriggeredAbility
+                    || ability instanceof mage.abilities.ActivatedAbility)
+                    || ability instanceof mage.abilities.SpellAbility
+                    || ability instanceof mage.abilities.common.EntersBattlefieldTriggeredAbility
+                    || ability.getCosts().stream().anyMatch(mage.abilities.costs.common.SacrificeSourceCost.class::isInstance)) {
+                continue;
+            }
+            for (mage.abilities.effects.Effect effect : ability.getEffects()) {
+                team |= effect instanceof mage.abilities.effects.common.continuous.BoostControlledEffect
+                        && effect.getOutcome().isGood();
+                income |= effect instanceof mage.abilities.effects.common.DrawCardSourceControllerEffect
+                        || effect instanceof mage.abilities.effects.common.CreateTokenEffect;
+            }
+        }
+        int allies = Math.max(0, creatures - (source.isCreature(game) ? 1 : 0));
+        return (team ? 0.85 * Math.min(4, allies) : 0)
+                + (income ? 0.85 : 0)
+                + (drain ? 0.55 * Math.min(3, Math.max(0, source.getPower().getValue())) : 0);
+    }
+
+    // Evaluate the cost of paying with a blocker before a rollout can untap
+    // it. Losing the last legal defender against an evasive threat matters most.
+    static double lostCoverage(Game before, Game paid, UUID actor) {
+        if (!actor.equals(before.getActivePlayerId())) {
+            switch (before.getTurnStepType()) {
+                case UPKEEP: case DRAW: case PRECOMBAT_MAIN: case BEGIN_COMBAT: case DECLARE_ATTACKERS:
+                    break;
+                default:
+                    return 0;
+            }
+        }
+        java.util.Collection<Permanent> defenders = before.getBattlefield().getAllActivePermanents(actor);
+        boolean tapped = false;
+        for (Permanent old : defenders) {
+            if (!old.isTapped() && old.isCreature(before)) {
+                Permanent now = paid.getPermanent(old.getId());
+                if (now != null && now.isTapped()) {
+                    tapped = true;
+                    break;
+                }
+            }
+        }
+        if (!tapped) {
+            return 0;
+        }
+        double cost = 0;
+        for (UUID opponent : before.getOpponents(actor, true)) {
+            for (Permanent threat : before.getBattlefield().getAllActivePermanents(opponent)) {
+                if (!threat.isCreature(before) || paid.getPermanent(threat.getId()) == null) {
+                    continue;
+                }
+                if (!actor.equals(before.getActivePlayerId())) {
+                    boolean declared = before.getTurnStepType() == mage.constants.PhaseStep.DECLARE_ATTACKERS;
+                    if (declared ? !before.getCombat().getAttackers().contains(threat.getId())
+                            : !threat.canAttack(actor, before)) {
+                        continue;
+                    }
+                }
+                boolean covered = false, retained = false;
+                for (Permanent blocker : defenders) {
+                    if (blocker.isCreature(before) && blocker.canBlock(threat.getId(), before)) {
+                        covered = true;
+                        Permanent next = paid.getPermanent(blocker.getId());
+                        if (next != null && next.canBlock(threat.getId(), paid)) {
+                            retained = true;
+                            break;
+                        }
+                    }
+                }
+                if (covered && !retained) {
+                    cost = Math.max(cost, 0.018 * Math.min(4, Math.max(1, threat.getPower().getValue())));
+                }
+            }
+        }
+        return cost;
+    }
+
     static double position(Player player, Game game) {
         // Credit delayed cards only up to the available hand space.
         long due = game.getState().getDelayed().stream()
@@ -761,7 +867,10 @@ final class MCTSExecutor {
         // Extra life matters most near lethal. A large cushion must not buy
         // the search permission to trade away an entire board for a few life.
         double score = lifeValue(player.getLife()) + 0.85 * cards + premium * Math.min(3, cards);
-        for (Permanent permanent : game.getBattlefield().getAllActivePermanents(player.getId())) {
+        java.util.Collection<Permanent> board = game.getBattlefield().getAllActivePermanents(player.getId());
+        int creatures = (int) board.stream().filter(p -> p.isCreature(game)).count();
+        for (Permanent permanent : board) {
+            score += recurring(permanent, game, creatures);
             if (permanent.isCreature(game)) {
                 score += 1 + 0.6 * Math.max(0, permanent.getPower().getValue())
                         + 0.4 * Math.max(0, permanent.getToughness().getValue())

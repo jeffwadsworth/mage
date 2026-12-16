@@ -15,6 +15,8 @@ public class ComputerPlayerMCTS extends ComputerPlayer {
     private transient int budgetTurn = -1;
     private transient long remaining;
     private transient boolean reserveUsed;
+    private transient long lateReserve;
+    private transient int reserveStep;
     private transient int lastStep = -1;
     private transient int actionsThisStep;
     private transient int intentTurn;
@@ -76,13 +78,24 @@ public class ComputerPlayerMCTS extends ComputerPlayer {
                 budgetTurn = game.getTurnNum();
                 remaining = java.util.concurrent.TimeUnit.SECONDS.toNanos(strategy.seconds);
                 reserveUsed = false;
+                lateReserve = remaining / 6;
+                reserveStep = -1;
             }
             // One bounded extension per player-turn, including long response chains.
             long base = java.util.concurrent.TimeUnit.SECONDS.toNanos(strategy.seconds);
             if (!reserveUsed && (remaining < base / 4
                     || game.getBattlefield().getAllActivePermanents(playerId).size() >= 10)) {
-                remaining += base / 2;
+                remaining += base / 2 - lateReserve;
                 reserveUsed = true;
+            }
+            // Protect part of the existing extension from long chains in one step.
+            // A later window can still compare actions after the main pool runs out.
+            int step = game.getState().getStepNum();
+            if (remaining <= 0 && lateReserve > 0 && reserveStep != step) {
+                reserveStep = step;
+                long release = Math.min(lateReserve, base / 18);
+                remaining += release;
+                lateReserve -= release;
             }
             if (remaining <= 0) {
                 if (DecisionLog.enabled(game)) {
@@ -95,7 +108,8 @@ public class ComputerPlayerMCTS extends ComputerPlayer {
             boolean early = game.getTurnStepType() == mage.constants.PhaseStep.UPKEEP
                     || game.getTurnStepType() == mage.constants.PhaseStep.DRAW;
             int share = action != NextAction.PRIORITY ? 2 : early ? 10 : game.getStack().isEmpty() ? 4 : 6;
-            long slice = Math.min(remaining, Math.max(50_000_000L, remaining / share));
+            long slice = reserveStep == step ? remaining
+                    : Math.min(remaining, Math.max(50_000_000L, remaining / share));
             try {
                 return new MCTSExecutor(playerId, skill, strategy, slice).withReserve(remaining).search(game, action, intent);
             } finally {

@@ -40,6 +40,7 @@ final class AdaptiveSearch {
     private final Map<String, Evidence> evidence = new HashMap<>();
     private final MCTSNodeNextAction reference;
     private final List<MCTSNodeNextAction> active;
+    private boolean competingTargets;
     private int rounds;
     private int deepest;
     private int pairs;
@@ -49,6 +50,16 @@ final class AdaptiveSearch {
     AdaptiveSearch(List<MCTSNodeNextAction> legal) {
         active = new ArrayList<>(legal);
         reference = legal.get(0);
+    }
+
+    void prioritizeTargets() {
+        competingTargets = true;
+    }
+
+    boolean needsConfirmation(MCTSNodeNextAction move) {
+        return competingTargets && move instanceof PriorityNextAction
+                && !AiAnalysis.targets(((PriorityNextAction) move).ability()).isEmpty()
+                && stats(move).count < 3;
     }
 
     MCTSNodeNextAction reference() {
@@ -80,7 +91,7 @@ final class AdaptiveSearch {
             }
         }
         // Confirm the front-runners before deepening a wide opening round.
-        if (rounds == 1 && active.size() > 10) {
+        if (rounds == 1 && (active.size() > 10 || competingTargets)) {
             target = 1;
         }
         long perTurn = Math.max(1, lastDuration / lastDepth);
@@ -99,7 +110,7 @@ final class AdaptiveSearch {
             return;
         }
         active.subList(1, active.size()).sort((a, b) -> Double.compare(stats(b).mean, stats(a).mean));
-        if (rounds < 2) {
+        if (rounds < (competingTargets ? 3 : 2)) {
             return;
         }
         Evidence best = stats(active.get(1));

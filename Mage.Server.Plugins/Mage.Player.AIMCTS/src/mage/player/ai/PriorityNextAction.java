@@ -72,6 +72,36 @@ final class PriorityNextAction extends MCTSNodeNextAction {
         return ability;
     }
 
+    // A single assignment to the current state is usually wasted. A pending
+    // response or a second effect can give a repeat activation real value.
+    static boolean redundantActivation(ActivatedAbility ability, Game game) {
+        if (!game.getStack().isEmpty() || ability.isModal() || ability.getEffects().size() != 1
+                || ability instanceof SpellAbility || !ability.getCosts().isEmpty()) {
+            return false;
+        }
+        mage.abilities.effects.Effect effect = ability.getEffects().get(0);
+        boolean attach = effect.getClass() == mage.abilities.effects.common.AttachEffect.class;
+        boolean tap = effect.getClass() == mage.abilities.effects.common.TapTargetEffect.class;
+        boolean untap = effect.getClass() == mage.abilities.effects.common.UntapTargetEffect.class;
+        if (!attach && !tap && !untap) {
+            return false;
+        }
+        java.util.Set<UUID> targets = AiAnalysis.targets(ability);
+        if (targets.size() != 1) {
+            return false;
+        }
+        Permanent target = game.getPermanent(targets.iterator().next());
+        Permanent source = game.getPermanent(ability.getSourceId());
+        if (source == null || target == null) {
+            return false;
+        }
+        if (attach) {
+            return source.isAttachedTo(target.getId());
+        }
+        // Mana payment may itself tap a mana source before the effect resolves.
+        return tap ? target.isTapped() : !target.isTapped() && ability.getManaCosts().isEmpty();
+    }
+
     boolean shouldHold(Game game) {
         return TemporaryCombatTrick.hold(game, ability);
     }
@@ -177,7 +207,7 @@ final class PriorityNextAction extends MCTSNodeNextAction {
         List<MCTSNodeNextAction> actions = new ArrayList<>();
         for (Ability option : player.getPlayableOptions(game)) {
             PriorityNextAction action = new PriorityNextAction(player.getId(), (ActivatedAbility) option);
-            if (!action.pending(player, game)) {
+            if (!action.pending(player, game) && !redundantActivation(action.ability, game)) {
                 if (option instanceof SpellAbility && game.getCard(option.getSourceId()) != null) {
                     List<AlternativeSourceCosts> costs = new ArrayList<>(player.getAlternativeSourceCosts());
                     for (Ability a : CardUtil.getAbilities(game.getCard(option.getSourceId()), game)) {

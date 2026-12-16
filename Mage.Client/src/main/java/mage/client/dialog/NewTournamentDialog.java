@@ -46,6 +46,7 @@ public class NewTournamentDialog extends MageDialog {
     private static final String CUBE_FROM_DECK_NAME = "Cube From Deck";
 
     // temp settings on loading players list
+    private final javax.swing.JComboBox<PlayerType> firstSeat = new javax.swing.JComboBox<>();
     private final List<PlayerType> prefPlayerTypes = new ArrayList<>();
     private final List<Integer> prefPlayerSkills = new ArrayList<>();
 
@@ -69,6 +70,20 @@ public class NewTournamentDialog extends MageDialog {
 
     public NewTournamentDialog() {
         initComponents();
+        ((javax.swing.GroupLayout) getContentPane().getLayout()).replace(lblPlayer1, firstSeat);
+        firstSeat.setToolTipText("Player 1. Choose a computer to host and spectate an AI-only tournament.");
+        firstSeat.addActionListener(e -> {
+            boolean host = firstSeat.getSelectedItem() != null && firstSeat.getSelectedItem() != PlayerType.HUMAN;
+            player1Panel.showLevel(host);
+            player1Panel.setPlayerName(host ? mage.client.table.TablePlayerPanel.extractAiPlayerNumberFromLabel("Player 1")
+                    : SessionHandler.getUserName());
+            if (host) {
+                cbAllowSpectators.setSelected(true);
+                chkRated.setSelected(false);
+            }
+            cbAllowSpectators.setEnabled(!host);
+            chkRated.setEnabled(!host);
+        });
         this.customOptions = new CustomOptionsDialog(CustomOptionsDialog.SaveLoadKeys.TOURNEY, btnCustomOptions);
         MageFrame.getDesktop().add(customOptions, customOptions.isModal() ? JLayeredPane.MODAL_LAYER : JLayeredPane.PALETTE_LAYER);
         lastSessionId = "";
@@ -117,6 +132,9 @@ public class NewTournamentDialog extends MageDialog {
             this.setLocation(150, 100);
         }
 
+        firstSeat.setModel(new DefaultComboBoxModel<>(Arrays.stream(SessionHandler.getPlayerTypes())
+                .filter(PlayerType::isWorkablePlayer).toArray(PlayerType[]::new)));
+        firstSeat.setSelectedItem(PlayerType.HUMAN);
         onLoadSettings(0);
 
         this.setVisible(true);
@@ -676,6 +694,12 @@ public class NewTournamentDialog extends MageDialog {
         // get settings
         TournamentOptions tOptions = getTournamentOptions();
 
+        boolean host = firstSeat.getSelectedItem() != PlayerType.HUMAN;
+        if (host && tOptions.getPlayerTypes().stream().anyMatch(type -> !type.isAI() || !type.isWorkablePlayer())) {
+            JOptionPane.showMessageDialog(this, "Choose a playing AI for every seat, or select Human for Player 1.");
+            return;
+        }
+
         // CHECKS
         TournamentTypeView tournamentType = (TournamentTypeView) cbTournamentType.getSelectedItem();
         if (tournamentType.isRandom() || tournamentType.isRichMan() || tournamentType.isReshuffled()) {
@@ -739,6 +763,14 @@ public class NewTournamentDialog extends MageDialog {
             return;
         }
 
+        if (host && !SessionHandler.joinTournamentTable(roomId, table.getTableId(),
+                player1Panel.getPlayerName(), (PlayerType) firstSeat.getSelectedItem(), player1Panel.getSkillLevel(),
+                DeckImporter.importDeckFromFile(player1Panel.getDeckFile(), true), tOptions.getPassword())) {
+            SessionHandler.removeTable(roomId, table.getTableId());
+            table = null;
+            return;
+        }
+
         // join AI
         for (TournamentPlayerPanel player : players) {
             if (player.getPlayerType().getSelectedItem() != PlayerType.HUMAN) {
@@ -750,6 +782,17 @@ public class NewTournamentDialog extends MageDialog {
                     return;
                 }
             }
+        }
+
+        if (host) {
+            if (SessionHandler.startTournament(roomId, table.getTableId())) {
+                doClose();
+            } else {
+                SessionHandler.removeTable(roomId, table.getTableId());
+                table = null;
+                JOptionPane.showMessageDialog(this, "Could not start the AI tournament.");
+            }
+            return;
         }
 
         // join itself
@@ -1315,7 +1358,7 @@ public class NewTournamentDialog extends MageDialog {
         TournamentOptions tOptions = new TournamentOptions(this.txtName.getText(), "", chkSingleMultiplayerGame.isSelected());
         tOptions.setTournamentType(tournamentType.getName());
         tOptions.setPassword(txtPassword.getText());
-        tOptions.getPlayerTypes().add(PlayerType.HUMAN);
+        tOptions.getPlayerTypes().add((PlayerType) firstSeat.getSelectedItem());
         tOptions.setWatchingAllowed(cbAllowSpectators.isSelected());
         tOptions.setQuitRatio((Integer) spnQuitRatio.getValue());
         tOptions.setMinimumRating((Integer) spnMinimumRating.getValue());

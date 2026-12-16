@@ -64,7 +64,7 @@ public class GamePane extends MagePane {
         this.currentTableId = null;
         this.parentTableId = null;
         this.gameId = gameId;
-        gamePanel.replayGame(gameId);
+        gamePanel.replayGame(gameId, this);
     }
 
     @SuppressWarnings("unchecked")

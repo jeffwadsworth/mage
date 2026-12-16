@@ -83,16 +83,12 @@ public class TournamentPanel extends javax.swing.JPanel {
                     return;
                 }
 
-                String state = (String) tableMatches.getValueAt(modelRow, tableMatches.convertColumnIndexToView(2));
-                String actionText = (String) tableMatches.getValueAt(modelRow, tableMatches.convertColumnIndexToView(TournamentMatchesTableModel.ACTION_COLUMN));
+                String actionText = (String) matchesModel.getValueAt(modelRow, TournamentMatchesTableModel.ACTION_COLUMN);
                 UUID tableId = UUID.fromString((String) matchesModel.getValueAt(modelRow, TournamentMatchesTableModel.ACTION_COLUMN + 1));
                 UUID gameId = UUID.fromString((String) matchesModel.getValueAt(modelRow, TournamentMatchesTableModel.ACTION_COLUMN + 3));
-
-//                if (state.equals("Finished") && action.equals("Replay")) {
-//                    logger.info("Replaying game " + gameId);
-//                    session.replayGame(gameId);
-//                }
-                if (state.startsWith("Dueling") && actionText.equals("Watch")) {
+                if ("Replay".equals(actionText)) {
+                    SessionHandler.replayGame(gameId);
+                } else if ("Watch".equals(actionText)) {
                     LOGGER.info("Watching game " + gameId);
                     SessionHandler.watchTournamentTable(tableId);
                 }

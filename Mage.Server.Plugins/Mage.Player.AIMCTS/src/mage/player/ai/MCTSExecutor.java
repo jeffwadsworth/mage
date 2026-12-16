@@ -31,6 +31,35 @@ final class MCTSExecutor {
     private long budget;
     private long ceiling;
     private long available;
+    private long complexityReserve;
+    private long ordinaryLimit;
+    private long extra;
+    private int focusedRounds;
+    private final java.util.Set<String> lowRisk = new java.util.HashSet<>();
+
+    MCTSExecutor withComplexityReserve(long nanos) {
+        complexityReserve = nanos;
+        return this;
+    }
+
+    static long extraAllowance(int choices, int permanents, int stack, long base, long reserve) {
+        if (choices <= 2 || reserve <= 0) {
+            return 0;
+        }
+        int level = choices >= 16 ? 3 : choices >= 8 ? 2 : choices >= 5 ? 1 : 0;
+        if (permanents >= 14 || stack >= 2) {
+            level++;
+        }
+        return Math.min(reserve, base * Math.min(3, level) / 3);
+    }
+
+    long extraUsed(long elapsed) {
+        return Math.min(extra, Math.max(0, elapsed - ordinaryLimit));
+    }
+
+    void verifiedGain(PriorityNextAction move) {
+        lowRisk.add(move.key);
+    }
     private boolean verifying;
     private boolean terminal;
     private int confirmations;
@@ -164,6 +193,8 @@ final class MCTSExecutor {
         } finally {
             if (log != null) {
                 log.write(live, root, candidates, selected, status + (extended ? " extended" : "")
+                        + (extra > 0 ? " extraMs=" + TimeUnit.NANOSECONDS.toMillis(extra)
+                        + " focusedRounds=" + focusedRounds : "")
                         + (confirmations > 0 ? " verificationRuns=" + confirmations : "")
                         + (adaptive == null ? "" : adaptive.summary()), adaptive);
             }
@@ -201,6 +232,16 @@ final class MCTSExecutor {
             ceiling = Math.max(ceiling, Math.min(available / 2, budget * 2));
             budget = ceiling;
             extended = true;
+        }
+        if (plan != null && complexityReserve > 0) {
+            long base = TimeUnit.SECONDS.toNanos(plan.seconds);
+            extra = extraAllowance(moves.size(), initial.getBattlefield().getAllPermanents().size(),
+                    initial.getStack().size(), base, complexityReserve);
+            if (extra > 0) {
+                ordinaryLimit = Math.max(budget, ceiling);
+                budget = ceiling = ordinaryLimit + extra;
+                extended = true;
+            }
         }
         if (log != null) {
             candidates = new ArrayList<>(moves);
@@ -258,7 +299,10 @@ final class MCTSExecutor {
             }
             review = new MaterialReview(this, initial, actor, start, budget / 3);
             try {
+                // Check cost-free material and high X before the review clock expires.
+                moves.sort(java.util.Comparator.comparingInt(m -> VariablePlays.order((PriorityNextAction) m)));
                 moves.removeIf(move -> review.hold((PriorityNextAction) move));
+                review.removeDominated(moves);
             } finally {
                 review = null;
             }
@@ -334,17 +378,41 @@ final class MCTSExecutor {
             budget = ceiling;
             extended = true;
         }
+        if (extra > 0) {
+            attemptLimit = Math.max(attemptLimit, Math.max(iterations * 2, moves.size() * 3 + 6));
+        }
         int attempts = 0;
+        long surveyLimit = budget - budget / 3;
+        boolean reserveComparisons = moves.size() > 4;
         while (attempts < attemptLimit && !expired()) {
             long roundStart = System.nanoTime();
-            turnLimit = adaptive.depth(plan == null ? 1 : plan.turns, budget - (roundStart - start));
+            boolean focus = reserveComparisons && attempts > 0
+                    && (roundStart - start >= surveyLimit || attempts >= attemptLimit - 6);
+            List<MCTSNodeNextAction> round = focus ? adaptive.confirmations() : adaptive.round();
+            if (focus && round.size() == 1) {
+                reserveComparisons = false;
+                focus = false;
+                round = adaptive.round();
+            }
+            if (focus) {
+                focusedRounds++;
+            }
+            int maximum = plan == null ? 1 : plan.turns;
+            if (extra > 0 && maximum == 3) {
+                maximum++;
+            }
+            turnLimit = focus ? 1 : adaptive.depth(maximum, budget - (roundStart - start));
             quick = attempts == 0;
             Game world = quick ? initial : sample(live);
             long seed = java.util.concurrent.ThreadLocalRandom.current().nextLong();
             double baseline = Double.NaN;
             int completed = 0;
-            List<MCTSNodeNextAction> round = adaptive.round();
             for (MCTSNodeNextAction move : round) {
+                if (!focus && reserveComparisons && completed > 0
+                        && (System.nanoTime() - start >= surveyLimit || attempts >= attemptLimit - 6)
+                        && adaptive.confirmations().size() > 1) {
+                    break;
+                }
                 if (expired() || attempts >= attemptLimit) {
                     break;
                 }
@@ -466,11 +534,12 @@ final class MCTSExecutor {
                     && ((PriorityNextAction) move).usesRivalPermanent(actor, game);
             boolean land = move instanceof PriorityNextAction
                     && ((PriorityNextAction) move).ability() instanceof mage.abilities.PlayLandAbility;
-            if ((risky || !land) && (e.count < (risky ? 3 : 2) || adaptive.needsConfirmation(move))) {
+            boolean verified = !risky && lowRisk.contains(move.key) && e.mean > 0;
+            if (!verified && (risky || !land) && (e.count < (risky ? 3 : 2) || adaptive.needsConfirmation(move))) {
                 note(game, move, "too few paired samples");
                 continue;
             }
-            if (!land && !demonstrated && move instanceof PriorityNextAction && !e.supportsSpending()) {
+            if (!verified && !land && !demonstrated && move instanceof PriorityNextAction && !e.supportsSpending()) {
                 note(game, move, "gain within sampling uncertainty");
                 continue;
             }
@@ -479,7 +548,7 @@ final class MCTSExecutor {
                 note(game, move, "insufficient paired evidence");
                 continue;
             }
-            double score = e.lead(demonstrated, developing && !risky);
+            double score = e.lead(demonstrated || verified, developing && !risky);
             if (score > lead) {
                 lead = score;
                 best = move;

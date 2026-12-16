@@ -55,6 +55,18 @@ final class PriorityNextAction extends MCTSNodeNextAction {
         return false;
     }
 
+    // The engine pays mana before the non-mana costs. Do not spend a
+    // permanent's tap twice when that same source must pay a tap cost.
+    static <T extends mage.MageObject> List<T> reserveTap(List<T> sources, UUID player) {
+        PriorityNextAction move = CAST.get();
+        if (move != null && player.equals(move.ability.getControllerId()) && move.ability.hasTapCost()) {
+            sources.removeIf(source -> source.getId().equals(move.ability.getSourceId())
+                    && source.getAbilities().getActivatedManaAbilities(mage.constants.Zone.BATTLEFIELD)
+                    .stream().allMatch(Ability::hasTapCost));
+        }
+        return sources;
+    }
+
     static boolean activating() {
         return CAST.get() != null;
     }

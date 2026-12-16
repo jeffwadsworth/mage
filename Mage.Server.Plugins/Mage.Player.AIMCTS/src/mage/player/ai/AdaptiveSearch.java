@@ -107,11 +107,30 @@ final class AdaptiveSearch {
         return Math.max(1, (int) Math.min(target, remaining / perTurn));
     }
 
+    // Revisit the strongest under-sampled choices even when the survey
+    // timed out before reaching the last action. Always re-sample pass.
+    List<MCTSNodeNextAction> confirmations() {
+        List<MCTSNodeNextAction> result = new ArrayList<>();
+        result.add(reference);
+        active.stream().skip(1).filter(move -> {
+            Evidence e = stats(move);
+            return e.count > 0 && e.count < 3 && e.mean > 0;
+        }).sorted((a, b) -> Double.compare(stats(b).mean, stats(a).mean))
+                .limit(2).forEach(result::add);
+        return result;
+    }
+
     List<MCTSNodeNextAction> round() {
         // Keep pass in every paired comparison. After surveying the field,
         // confirm two plausible leaders before another full-width round.
-        if (active.size() > 4 && rounds % 3 != 0
-                && active.stream().skip(1).allMatch(move -> stats(move).count > 0)) {
+        if (active.size() > 4 && rounds % 3 != 0) {
+            List<MCTSNodeNextAction> leaders = confirmations();
+            if (leaders.size() > 1) {
+                return leaders;
+            }
+            if (active.stream().skip(1).anyMatch(move -> stats(move).count == 0)) {
+                return new ArrayList<>(active);
+            }
             List<MCTSNodeNextAction> focus = new ArrayList<>();
             focus.add(reference);
             for (int i = 1; i < active.size() && focus.size() < 3; i++) {
@@ -144,6 +163,9 @@ final class AdaptiveSearch {
             return Double.compare(right.mean, left.mean);
         });
         if (rounds < (competingTargets ? 3 : 2)) {
+            return;
+        }
+        if (stats(active.get(1)).count == 0) {
             return;
         }
         Evidence best = stats(active.get(1));

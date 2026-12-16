@@ -39,6 +39,25 @@ final class MaterialReview {
     private UUID payoffSource;
     private boolean payoffTriggered;
     private Game combatPass;
+    private final VariablePlays variable = new VariablePlays();
+
+    void removeDominated(java.util.List<MCTSNodeNextAction> moves) {
+        moves.removeIf(move -> {
+            if (!variable.dominated(move)) {
+                return false;
+            }
+            search.note(initial, move, "stronger payment preserves follow-ups");
+            return true;
+        });
+    }
+
+    static boolean noExpenditure(ActivatedAbility ability) {
+        return !(ability instanceof SpellAbility || ability instanceof PlayLandAbility)
+                && ability.getManaCosts().isEmpty() && ability.getManaCostsToPay().isEmpty()
+                && ability.getCosts().stream().allMatch(cost ->
+                    cost instanceof mage.abilities.costs.common.PayLoyaltyCost
+                            && ((mage.abilities.costs.common.PayLoyaltyCost) cost).getAmount() >= 0);
+    }
     private boolean checkedCombat;
 
     Game toAttackers() {
@@ -175,7 +194,10 @@ final class MaterialReview {
         }
         boolean sacrifice = ability.getCosts().stream().anyMatch(SacrificeCost.class::isInstance);
         boolean spell = ability instanceof SpellAbility;
-        if (!shield && !preview && !sacrifice && !friendly && !grant && (!spell || initial.getCard(ability.getSourceId()) == null
+        boolean free = root && !responding && targets.isEmpty() && noExpenditure(ability)
+                && initial.getPermanent(ability.getSourceId()) != null
+                && actor.equals(initial.getPermanent(ability.getSourceId()).getControllerId());
+        if (!free && !shield && !preview && !sacrifice && !friendly && !grant && (!spell || initial.getCard(ability.getSourceId()) == null
                 || initial.getCard(ability.getSourceId()).isPermanent(initial))) {
             return null;
         }
@@ -316,6 +338,18 @@ final class MaterialReview {
             // Some engine effects return success even when the affected set
             // is empty. Require paired evidence for a less visible payoff.
             search.requireEvidence(move);
+        }
+        if (root && !lost && !selfDamage && !responding) {
+            if (free && net > 0 && after.getPlayer(actor).getLife() >= initial.getPlayer(actor).getLife()
+                    && after.getPlayer(actor).getHand().size() >= initial.getPlayer(actor).getHand().size()
+                    && after.getBattlefield().getAllActivePermanents(actor).size()
+                    > initial.getBattlefield().getAllActivePermanents(actor).size()) {
+                search.verifiedGain(move);
+            }
+            if (!expired() && !ability.getManaCostsToPay().getVariableCosts().isEmpty()
+                    && (friendly && now != null || target == null)) {
+                variable.observe(move, initial, after, now, actor);
+            }
         }
         if (root && net > 0 && !lost && !selfDamage) {
             search.gain(move, net);

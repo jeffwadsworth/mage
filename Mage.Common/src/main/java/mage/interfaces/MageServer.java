@@ -144,6 +144,8 @@ public interface MageServer {
 
     void draftSetBoosterLoaded(UUID draftId, String sessionId) throws MageException;
 
+    java.util.Map<UUID, String> tournamentReplays(String sessionId) throws MageException;
+
     void replayInit(UUID gameId, String sessionId) throws MageException;
 
     void replayStart(UUID gameId, String sessionId) throws MageException;

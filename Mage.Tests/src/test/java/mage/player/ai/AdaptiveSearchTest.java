@@ -61,4 +61,26 @@ public class AdaptiveSearchTest {
             assertFalse(noisy.settled());
         }
     }
+
+    @Test
+    public void rejectGainEqualToNoise() {
+        AdaptiveSearch.Evidence e = new AdaptiveSearch.Evidence();
+        e.add(0);
+        e.add(0.4);
+        assertFalse(e.supportsSpending());
+        e.add(0.3);
+        assertTrue(e.supportsSpending());
+    }
+
+    @Test
+    public void stopRepeatedExactTies() {
+        MCTSNodeNextAction pass = new PriorityNextAction(UUID.randomUUID(), new PassAbility());
+        MCTSNodeNextAction play = new PriorityNextAction(UUID.randomUUID(), new PassAbility());
+        AdaptiveSearch search = new AdaptiveSearch(Arrays.asList(pass, play));
+        for (int i = 1; i <= 5; i++) {
+            search.record(play, 0.5, 0.5, 1);
+            search.finish(50, 1);
+            assertEquals(i == 5, search.settled());
+        }
+    }
 }

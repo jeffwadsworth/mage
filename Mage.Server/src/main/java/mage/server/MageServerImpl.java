@@ -895,6 +895,24 @@ public class MageServerImpl implements MageServer {
     }
 
     @Override
+    public Map<UUID, String> tournamentReplays(String sessionId) throws MageException {
+        return executeWithResult("tournamentReplays", sessionId, new ActionWithResult<Map<UUID, String>>() {
+            @Override
+            public Map<UUID, String> execute() {
+                if (!managerFactory.sessionManager().getSession(sessionId).isPresent()) {
+                    return negativeResult();
+                }
+                return mage.server.game.GameReplay.tournamentReplays();
+            }
+
+            @Override
+            public Map<UUID, String> negativeResult() {
+                return Collections.emptyMap();
+            }
+        });
+    }
+
+    @Override
     public void replayInit(final UUID gameId, final String sessionId) throws MageException {
         execute("replayGame", sessionId, () -> {
             managerFactory.sessionManager().getSession(sessionId).ifPresent(session -> {

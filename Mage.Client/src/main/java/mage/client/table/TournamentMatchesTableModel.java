@@ -29,7 +29,7 @@ public class TournamentMatchesTableModel extends AbstractTableModel {
     }
 
     public String getTableAndGameInfo(int row) {
-        return this.games[row].getTableId().toString() + ";" + games[row].toString();
+        return this.games[row].getTableId().toString() + ";" + games[row].getGameId();
     }
 
     public String findTableAndGameInfoByRow(int row) {
@@ -42,7 +42,7 @@ public class TournamentMatchesTableModel extends AbstractTableModel {
 
     public int findRowByTableAndGameInfo(String tableAndGame) {
         for (int i = 0; i < this.games.length; i++) {
-            String rowID = this.games[i].getTableId().toString() + ";" + this.games[i].toString();
+            String rowID = this.games[i].getTableId().toString() + ";" + this.games[i].getGameId();
             if (tableAndGame.equals(rowID)) {
                 return i;
             }
@@ -72,9 +72,9 @@ public class TournamentMatchesTableModel extends AbstractTableModel {
             case 3:
                 return games[arg0].getResult();
             case 4:
-//                if (games[arg0].getState().equals("Finished")) {
-//                    return "Replay";
-//                }
+                if (watchingAllowed && games[arg0].isReplayAvailable() && games[arg0].getState().startsWith("Finished")) {
+                    return "Replay";
+                }
                 if (watchingAllowed && games[arg0].getState().startsWith("Dueling")) {
                     return "Watch";
                 }

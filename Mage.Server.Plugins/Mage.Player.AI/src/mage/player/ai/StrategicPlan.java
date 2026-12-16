@@ -85,6 +85,10 @@ public final class StrategicPlan implements Serializable {
         int sources;
 
         Options(Game game, Player player) {
+            this(game, player, false);
+        }
+
+        Options(Game game, Player player, boolean publicOnly) {
             this.game = game;
             this.player = player;
             for (Permanent p : game.getBattlefield().getAllActivePermanents(player.getId())) {
@@ -95,6 +99,9 @@ public final class StrategicPlan implements Serializable {
                     }
                 }
                 scan(p);
+            }
+            if (publicOnly) {
+                return;
             }
             for (Card card : player.getHand().getCards(game)) {
                 if (card.getManaValue() <= sources + 1) {
@@ -185,17 +192,28 @@ public final class StrategicPlan implements Serializable {
                     break;
                 }
             }
+            return value + synergy(card);
+        }
+
+        int synergy(Card card) {
+            int best = 0;
             for (Ability a : card.getAbilities(game)) {
                 if (!(a instanceof ActivatedAbility) || !a.getEffects().getOutcome(a).isGood()) {
                     continue;
                 }
                 for (Card other : player.getGraveyard().getCards(game)) {
                     if (links(a, other, Zone.GRAVEYARD)) {
-                        return value + 40 + Math.min(8, other.getManaValue()) * 4;
+                        best = Math.max(best, 40 + Math.min(8, other.getManaValue()) * 4);
                     }
                 }
             }
-            return value;
+            return best;
+        }
+
+        int threat(Card card) {
+            int cost = card.getManaValue();
+            int value = 4 * Math.min(cost, 8) + (cost <= sources + 1 ? 16 : 0);
+            return value + synergy(card);
         }
 
         int release(Card card) {
@@ -245,26 +263,42 @@ public final class StrategicPlan implements Serializable {
 
     /** Preserve the engine's legal and desirable/undesirable partitions. */
     public void prioritize(Game game, Player player, Target target, Outcome outcome, List<MageItem> items, UUID intended, String exchanged) {
+        if (resources && items.size() > 1 && target.getMaxNumberOfTargets() == 1
+                && (target.getZone() == Zone.HAND || target.getZone() == Zone.GRAVEYARD)
+                && items.get(0) instanceof Card) {
+            UUID owner = ((Card) items.get(0)).getOwnerId();
+            boolean rival = game.getOpponents(player.getId(), true).contains(owner);
+            boolean grave = target.getZone() == Zone.GRAVEYARD;
+            if ((rival || grave && player.getId().equals(owner) && outcome.isGood())
+                    && items.stream().allMatch(i -> i instanceof Card && owner.equals(((Card) i).getOwnerId())
+                    && (grave || game.getState().getRevealed().getCard(i.getId(), game) != null))) {
+                Options publicBoard = new Options(game, game.getPlayer(owner), true);
+                Map<UUID, Integer> scores = new HashMap<>();
+                for (MageItem item : items) {
+                    scores.put(item.getId(), publicBoard.threat((Card) item));
+                }
+                items.sort(Comparator.comparingInt(i -> -scores.get(i.getId())));
+                return;
+            }
+        }
         boolean acquire = target.getZone() == Zone.LIBRARY;
         if (!resources || items.size() < 2 || (!acquire && outcome != Outcome.Discard && outcome != Outcome.Sacrifice)) {
             return;
         }
         Options options = new Options(game, player);
         Map<UUID, Integer> weights = new HashMap<>();
-        // Shortlist distinct faces so four copies do not crowd out alternatives.
-        Set<String> faces = new HashSet<>();
+        Map<String, Integer> byName = new HashMap<>();
         for (MageItem item : items) {
             if (!(item instanceof Card) || !player.getId().equals(((Card) item).getOwnerId())) {
                 return;
             }
             Card card = (Card) item;
-            if (acquire && !card.getName().equals(exchanged)
-                    && !faces.contains(card.getName()) && faces.size() >= candidates) {
+            // Score each distinct library face once, independent of shuffle order.
+            if (acquire && byName.containsKey(card.getName())) {
+                weights.put(card.getId(), byName.get(card.getName()));
                 continue;
             }
-            if (!card.getName().equals(exchanged)) {
-                faces.add(card.getName());
-            }
+
             int weight = acquire ? options.acquire(card) : options.release(card);
             if (acquire && card.getName().equals(exchanged)) {
                 weight -= 120;
@@ -272,6 +306,7 @@ public final class StrategicPlan implements Serializable {
             if (!acquire && card.getId().equals(intended)) {
                 weight -= 20;
             }
+            byName.put(card.getName(), weight);
             weights.put(item.getId(), weight);
         }
         items.sort(Comparator.comparingInt(item -> -weights.getOrDefault(item.getId(), -10000)));

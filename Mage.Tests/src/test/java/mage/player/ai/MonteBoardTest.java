@@ -18,6 +18,119 @@ public class MonteBoardTest extends CardTestPlayerBaseWithMonteCarloAIHelps {
     }
 
     @Test
+    public void smallLeadForDevelopmentDoesNotAuthorizeSpending() {
+        AdaptiveSearch.Evidence e = new AdaptiveSearch.Evidence();
+        e.add(0.03);
+        e.add(-0.021);
+        assertTrue(e.lead(false, true) > 0);
+        assertTrue(e.lead(false, false) < 0);
+        assertFalse(e.supportsSpending());
+        e.add(-0.5);
+        assertTrue(e.lead(false, true) < 0);
+    }
+
+    @Test
+    public void confirmLeadersAndRevisitOtherOptions() {
+        List<MCTSNodeNextAction> choices = new java.util.ArrayList<>();
+        for (int i = 0; i < 7; i++) {
+            choices.add(new PriorityNextAction(java.util.UUID.randomUUID(), new mage.abilities.common.PassAbility()));
+        }
+        AdaptiveSearch search = new AdaptiveSearch(choices);
+        for (int i = 1; i < choices.size(); i++) {
+            search.record(choices.get(i), 0.5 + 0.02 * i, 0.5, 1);
+        }
+        search.finish(100, 1);
+        for (int i = 0; i < 2; i++) {
+            List<MCTSNodeNextAction> focus = search.round();
+            assertEquals(java.util.Arrays.asList(choices.get(0), choices.get(6), choices.get(5)), focus);
+            search.record(choices.get(6), 0.62, 0.5, 1);
+            search.record(choices.get(5), 0.60, 0.5, 1);
+            search.finish(50, 1);
+        }
+        assertEquals(3, search.stats(choices.get(6)).count);
+        assertEquals(7, search.round().size());
+    }
+
+    @Test
+    public void nextLandMustSupplyTheMissingColor() {
+        addCard(Zone.BATTLEFIELD, playerA, "Forest");
+        addCard(Zone.HAND, playerA, "Mountain");
+        runCode("future source", 1, PhaseStep.PRECOMBAT_MAIN, playerA, (info, player, game) -> {
+            ManaDevelopment.Capacity pool = new ManaDevelopment.Capacity(game, player.getId(), false);
+            mage.Mana cost = mage.Mana.GreenMana(1);
+            cost.add(mage.Mana.RedMana(1));
+            assertTrue(pool.unlocksNextTurn(game, game.getPlayer(player.getId()), java.util.Collections.singletonList(cost)));
+            assertFalse(pool.unlocksNextTurn(game, game.getPlayer(player.getId()),
+                    java.util.Collections.singletonList(mage.Mana.GreenMana(2))));
+        });
+        setStopAt(1, PhaseStep.POSTCOMBAT_MAIN);
+        execute();
+    }
+
+    @Test
+    public void dualLandAndFutureUntap() {
+        addCard(Zone.BATTLEFIELD, playerA, "Stomping Ground");
+        addCard(Zone.BATTLEFIELD, playerA, "Island");
+        addCard(Zone.HAND, playerA, "Lightning Bolt");
+        runCode("independent sources", 1, PhaseStep.PRECOMBAT_MAIN, playerA, (info, player, game) -> {
+            Game sim = game.createSimulationForAI();
+            Permanent dual = find(sim, "Stomping Ground");
+            dual.setTapped(false);
+            ManaDevelopment plan = new ManaDevelopment(sim, sim.getPlayer(player.getId()));
+            mage.Mana both = mage.Mana.RedMana(1);
+            both.add(mage.Mana.GreenMana(1));
+            ManaDevelopment.Capacity pool = new ManaDevelopment.Capacity(sim, player.getId(), false);
+            assertEquals(1, pool.missing(java.util.Collections.singleton(both)));
+            assertEquals(0, pool.missing(java.util.Collections.singleton(mage.Mana.GreenMana(1))));
+            assertEquals(0, plan.responseCost(sim), 0.001);
+            dual.setTapped(true);
+            assertTrue(plan.responseCost(sim) > 0);
+            assertEquals(0, plan.progress(sim), 0.001);
+        });
+        setStopAt(1, PhaseStep.POSTCOMBAT_MAIN);
+        execute();
+    }
+
+    @Test
+    public void landEntryChoicesKeepSeparateEvidence() {
+        addCard(Zone.HAND, playerA, "Stomping Ground");
+        runCode("compare optional entry payment", 1, PhaseStep.PRECOMBAT_MAIN, playerA, (info, player, game) -> {
+            Game sim = game.createSimulationForAI();
+            MCTSPlayer ai = new SimulatedPlayerMCTS(sim.getPlayer(player.getId()), true);
+            sim.getState().getPlayers().put(ai.getId(), ai);
+            List<MCTSNodeNextAction> moves = PriorityNextAction.choices(ai, sim);
+            ManaDevelopment.entryChoices(sim, player.getId(), moves, () -> false);
+            java.util.Set<String> keys = new java.util.HashSet<>();
+            java.util.Set<Integer> life = new java.util.HashSet<>();
+            for (MCTSNodeNextAction move : moves) {
+                if (!move.isPass()) {
+                    Game branch = sim.createSimulationForAI();
+                    assertTrue(move.apply(branch.getPlayer(player.getId()), branch));
+                    keys.add(move.key);
+                    life.add(branch.getPlayer(player.getId()).getLife());
+                }
+            }
+            assertEquals(2, keys.size());
+            assertEquals(2, life.size());
+            assertEquals(1, ai.getHand().size());
+        });
+        setStopAt(1, PhaseStep.POSTCOMBAT_MAIN);
+        execute();
+    }
+
+    @Test
+    public void playThirdSourceToUnlockColor() {
+        addCard(Zone.BATTLEFIELD, playerA, "Forest");
+        addCard(Zone.BATTLEFIELD, playerA, "Dragonskull Summit");
+        addCard(Zone.HAND, playerA, "Stomping Ground");
+        addCard(Zone.HAND, playerA, "Boggart Ram-Gang");
+        aiPlayStep(1, PhaseStep.PRECOMBAT_MAIN, playerA);
+        setStopAt(1, PhaseStep.BEGIN_COMBAT);
+        execute();
+        assertPermanentCount(playerA, "Stomping Ground", 1);
+    }
+
+    @Test
     public void teamRewardsScaleAndRepeatableDrawHasValue() {
         addCard(Zone.BATTLEFIELD, playerA, "Signal Pest");
         addCard(Zone.BATTLEFIELD, playerA, "Jayemdae Tome");

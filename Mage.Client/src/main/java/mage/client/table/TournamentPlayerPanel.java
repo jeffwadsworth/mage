@@ -20,6 +20,45 @@ public class TournamentPlayerPanel extends javax.swing.JPanel {
     public TournamentPlayerPanel() {
         initComponents();
         this.pnlPlayerName.setVisible(false);
+        JPanel deckControls = new JPanel(new java.awt.BorderLayout(3, 0));
+        deckControls.add(deckButton, java.awt.BorderLayout.CENTER);
+        JButton reset = new JButton("Reset");
+        reset.setToolTipText("Use Player 1's deck");
+        reset.addActionListener(e -> setDeckFile(""));
+        deckControls.add(reset, java.awt.BorderLayout.EAST);
+        ((GroupLayout) pnlPlayerName.getLayout()).replace(txtPlayerName, deckControls);
+        jLabel2.setText("Deck");
+        deckButton.addActionListener(e -> {
+            JFileChooser chooser = new JFileChooser(mage.client.MageFrame.getPreferences().get("lastDeckFolder", ""));
+            chooser.setFileFilter(new mage.cards.decks.DeckFileFilter("dck", "XMage decks (*.dck)"));
+            if (!deckFile.isEmpty()) {
+                chooser.setSelectedFile(new java.io.File(deckFile));
+            }
+            if (chooser.showOpenDialog(this) == JFileChooser.APPROVE_OPTION) {
+                java.io.File file = chooser.getSelectedFile().getAbsoluteFile();
+                setDeckFile(file.getPath());
+                mage.client.MageFrame.getPreferences().put("lastDeckFolder", file.getParent());
+            }
+        });
+        setDeckFile("");
+    }
+
+    private final JButton deckButton = new JButton();
+    private String deckFile;
+
+    public void showDeckSelector(boolean show) {
+        deckButton.getParent().setVisible(show);
+        jLabel2.setVisible(show);
+    }
+
+    public void setDeckFile(String file) {
+        deckFile = file;
+        deckButton.setText(file.isEmpty() ? "Same as Player 1" : new java.io.File(file).getName());
+        deckButton.setToolTipText(file.isEmpty() ? "Choose a different deck" : file);
+    }
+
+    public String getDeckFile() {
+        return deckFile;
     }
 
     public void init(int playerNum, PlayerType playerType, int playerSkill) {

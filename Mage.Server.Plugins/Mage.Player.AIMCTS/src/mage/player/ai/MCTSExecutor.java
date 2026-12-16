@@ -30,10 +30,16 @@ final class MCTSExecutor {
     private final Map<String, Integer> horizons = new HashMap<>();
     private long budget;
     private long ceiling;
+    private long available;
+    private boolean verifying;
+    private boolean terminal;
+    private int confirmations;
+    private String winningAttack;
     private boolean stoppedEarly;
     private boolean extended;
 
     MCTSExecutor withReserve(long remaining) {
+        available = remaining;
         ceiling = Math.min(remaining, budget + budget / 2);
         return this;
     }
@@ -154,7 +160,9 @@ final class MCTSExecutor {
             return selected;
         } finally {
             if (log != null) {
-                log.write(live, root, candidates, selected, status + (extended ? " extended" : "") + (adaptive == null ? "" : adaptive.summary()), adaptive);
+                log.write(live, root, candidates, selected, status + (extended ? " extended" : "")
+                        + (confirmations > 0 ? " verificationRuns=" + confirmations : "")
+                        + (adaptive == null ? "" : adaptive.summary()), adaptive);
             }
         }
     }
@@ -177,6 +185,16 @@ final class MCTSExecutor {
         Game initial = sample(live);
         MCTSPlayer player = (MCTSPlayer) initial.getPlayer(actor);
         List<MCTSNodeNextAction> moves = MCTSNextActionFactory.choices(decision, player, initial);
+        if (decision == NextAction.PRIORITY) {
+            java.util.Set<String> seen = new java.util.HashSet<>();
+            moves.removeIf(move -> !seen.add(move.key));
+        }
+        if (moves.size() >= 12 && available > budget) {
+            // Leave time for combat and later priority windows.
+            ceiling = Math.max(ceiling, Math.min(available / 2, budget * 2));
+            budget = ceiling;
+            extended = true;
+        }
         if (log != null) {
             candidates = new ArrayList<>(moves);
         }
@@ -324,6 +342,21 @@ final class MCTSExecutor {
                     }
                 } else if (!Double.isNaN(value)) {
                     adaptive.record(move, value, baseline, turnLimit);
+                    if (terminal && decision == NextAction.PRIORITY && baseline < 1
+                            && live.getOpponents(actor, true).size() == 1
+                            && confirmations < 6 && attempts + 4 <= iterations && !expired()) {
+                        int before = confirmations;
+                        boolean won = verifyFinish(live, move);
+                        attempts += 2 * (confirmations - before);
+                        if (won) {
+                            note(live, move, "terminal win confirmed on fresh paired samples");
+                            if (winningAttack != null) {
+                                continuations.put(move.key, winningAttack);
+                            }
+                            stoppedEarly = true;
+                            return move;
+                        }
+                    }
                     completed++;
                 }
             }
@@ -426,9 +459,48 @@ final class MCTSExecutor {
         return best;
     }
 
+    // Preserve the normal evidence threshold, but sample a possible finish
+    // immediately. No random follow-up spells or cooperative blocking.
+    private boolean verifyFinish(Game live, MCTSNodeNextAction move) {
+        boolean previousQuick = quick;
+        int previousLimit = turnLimit;
+        verifying = quick = true;
+        turnLimit = 1;
+        winningAttack = null;
+        try {
+            for (int repeat = 0; repeat < 2; repeat++) {
+                if (expired()) {
+                    return false;
+                }
+                confirmations++;
+                Game world = sample(live);
+                Game pass = world.createSimulationForAI();
+                pass.setGameOptions(world.getOptions().copy());
+                double baseline = simulate(live, NextAction.PRIORITY, null, adaptive.reference(), pass);
+                if (Double.isNaN(baseline) || baseline == 1 || expired()) {
+                    return false;
+                }
+                double value = simulate(live, NextAction.PRIORITY, null, move, world);
+                if (Double.isNaN(value)) {
+                    return false;
+                }
+                adaptive.record(move, value, baseline, 1);
+                if (!terminal || value != 1) {
+                    return false;
+                }
+            }
+            return adaptive.stats(move).count >= 3;
+        } finally {
+            verifying = false;
+            quick = previousQuick;
+            turnLimit = previousLimit;
+        }
+    }
+
     private double simulate(Game live, NextAction decision, CombatProbe combat,
                             MCTSNodeNextAction move, Game sim) {
         interrupted = false;
+        terminal = false;
         rolloutAttack = continuations.get(move.key);
         defensiveReply = replies.get(move.key);
         cursor = root.child(move.key);
@@ -457,6 +529,7 @@ final class MCTSExecutor {
         if (interrupted || sim.getTotalErrorsCount() != live.getTotalErrorsCount()) {
             return Double.NaN;
         }
+        terminal = sim.getPlayer(actor).hasWon() && sim.getTurnNum() == firstTurn;
         double reward = evaluate(sim);
         if (combat != null) {
             reward = combat.adjust(move, reward);
@@ -564,6 +637,30 @@ final class MCTSExecutor {
             return false;
         }
         MCTSNodeNextAction move;
+        if (quick && decision == NextAction.SELECT_ATTACKERS && actor.equals(player.getId())
+                && sim.getTurnNum() == firstTurn
+                && sim.getOpponents(actor, true).size() == 1) {
+            probe = new CombatProbe(this, actor, sim, start, budget);
+            try {
+                MCTSNodeNextAction win = probe.openLethal(moves);
+                if (win != null) {
+                    winningAttack = win.key;
+                    return win.apply(player, sim);
+                }
+                if (verifying) {
+                    for (MCTSNodeNextAction option : moves) {
+                        if (((SelectAttackersNextAction) option).size() == 0) {
+                            return option.apply(player, sim);
+                        }
+                    }
+                    interrupted = true;
+                    sim.pause();
+                    return false;
+                }
+            } finally {
+                probe = null;
+            }
+        }
         if (decision == NextAction.SELECT_ATTACKERS && rolloutAttack != null
                 && actor.equals(player.getId()) && sim.getTurnNum() == firstTurn) {
             String intent = rolloutAttack;

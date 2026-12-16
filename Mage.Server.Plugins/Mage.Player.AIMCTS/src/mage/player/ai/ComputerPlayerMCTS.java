@@ -14,6 +14,7 @@ public class ComputerPlayerMCTS extends ComputerPlayer {
     private final int skill;
     private transient int budgetTurn = -1;
     private transient long remaining;
+    private transient boolean reserveUsed;
     private transient int lastStep = -1;
     private transient int actionsThisStep;
     private transient int intentTurn;
@@ -74,6 +75,14 @@ public class ComputerPlayerMCTS extends ComputerPlayer {
             if (budgetTurn != game.getTurnNum()) {
                 budgetTurn = game.getTurnNum();
                 remaining = java.util.concurrent.TimeUnit.SECONDS.toNanos(strategy.seconds);
+                reserveUsed = false;
+            }
+            // One bounded extension per player-turn, including long response chains.
+            long base = java.util.concurrent.TimeUnit.SECONDS.toNanos(strategy.seconds);
+            if (!reserveUsed && (remaining < base / 4
+                    || game.getBattlefield().getAllActivePermanents(playerId).size() >= 10)) {
+                remaining += base / 2;
+                reserveUsed = true;
             }
             if (remaining <= 0) {
                 if (DecisionLog.enabled(game)) {

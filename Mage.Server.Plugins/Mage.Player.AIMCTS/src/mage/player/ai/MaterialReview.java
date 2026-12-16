@@ -36,6 +36,8 @@ final class MaterialReview {
     private Game passed;
     private boolean checkedPass;
     private boolean throughDamage;
+    private UUID payoffSource;
+    private boolean payoffTriggered;
     private Game combatPass;
     private boolean checkedCombat;
 
@@ -109,6 +111,33 @@ final class MaterialReview {
                 || initial.getTurnStepType() == PhaseStep.FIRST_COMBAT_DAMAGE;
         if (shield && !responding && !damagePending) {
             return "no pending damage or destruction";
+        }
+        // An instant that creates only a damage reward can wait for blocks.
+        // Test the trigger itself, including prevention and first strike.
+        if (root && friendly && !grant && ability instanceof SpellAbility && effect != null
+                && initial.getCard(ability.getSourceId()) != null && initial.getCard(ability.getSourceId()).isInstant(initial)) {
+            Game resolved = settle(move);
+            if (resolved != null && settled && resolved.getState().getDelayed().stream().anyMatch(d ->
+                    ability.getSourceId().equals(d.getSourceId()) && d.getDuration() == Duration.EndOfTurn
+                    && d.checkEventType(mage.game.events.GameEvent.getEvent(
+                            mage.game.events.GameEvent.EventType.DAMAGED_PLAYER, actor, actor), resolved))) {
+                if (!damagePending) {
+                    return "wait for combat damage opportunity";
+                }
+                throughDamage = true;
+                payoffSource = ability.getSourceId();
+                payoffTriggered = false;
+                try {
+                    Game result = settle(move);
+                    if (result == null || !payoffTriggered && !result.getPlayer(actor).hasWon()) {
+                        return "no demonstrated damage payoff";
+                    }
+                    return null;
+                } finally {
+                    payoffSource = null;
+                    throughDamage = false;
+                }
+            }
         }
         if (responding && !(temporary && grant) && !shield) {
             return null;
@@ -468,6 +497,10 @@ final class MaterialReview {
                 || game.getTurnNum() != initial.getTurnNum()) {
             game.pause();
             return false;
+        }
+        if (payoffSource != null && game.getStack().stream().anyMatch(s ->
+                payoffSource.equals(s.getSourceId()) && s.getStackAbility() instanceof mage.abilities.DelayedTriggeredAbility)) {
+            payoffTriggered = true;
         }
         if (throughDamage && game.getTurnStepType().isBefore(PhaseStep.END_COMBAT)) {
             player.pass(game);

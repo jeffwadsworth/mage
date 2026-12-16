@@ -317,4 +317,61 @@ public class MonteAdaptiveTest extends CardTestPlayerBaseWithMonteCarloAIHelps {
         assertGraveyardCount(playerB, "Craw Wurm", 2);
         assertPermanentCount(playerA, "Shivan Dragon", 1);
     }
+
+    @Test
+    public void waitForVerifiedDamage() {
+        addCard(Zone.BATTLEFIELD, playerA, "Forest", 3);
+        addCard(Zone.BATTLEFIELD, playerA, "Grizzly Bears");
+        addCard(Zone.BATTLEFIELD, playerB, "Craw Wurm");
+        addCard(Zone.HAND, playerA, "Hunter's Insight");
+        aiPlayStep(1, PhaseStep.PRECOMBAT_MAIN, PhaseStep.END_COMBAT, playerA);
+        setStopAt(1, PhaseStep.END_TURN);
+        execute();
+        assertHandCount(playerA, "Hunter's Insight", 1);
+    }
+
+    @Test
+    public void rewardUnblockedDamage() {
+        addCard(Zone.BATTLEFIELD, playerA, "Forest", 3);
+        addCard(Zone.BATTLEFIELD, playerA, "Serra Angel");
+        addCard(Zone.HAND, playerA, "Hunter's Insight");
+        aiPlayStep(1, PhaseStep.PRECOMBAT_MAIN, PhaseStep.END_COMBAT, playerA);
+        setStopAt(1, PhaseStep.END_TURN);
+        execute();
+        assertLife(playerB, 16);
+        assertHandCount(playerA, 4);
+    }
+
+    @Test
+    public void reanimateImmediateFinisher() {
+        setLife(playerB, 5);
+        addCard(Zone.BATTLEFIELD, playerA, "Recurring Nightmare");
+        addCard(Zone.BATTLEFIELD, playerA, "Wall of Wood");
+        addCard(Zone.GRAVEYARD, playerA, "Spirit of the Night");
+        addCard(Zone.GRAVEYARD, playerA, "Craw Wurm");
+        aiPlayStep(1, PhaseStep.PRECOMBAT_MAIN, PhaseStep.END_COMBAT, playerA);
+        setStopAt(1, PhaseStep.END_TURN);
+        execute();
+        assertWonTheGame(playerA);
+    }
+
+    @Test
+    public void removeRevealedEngineWithLiveResources() {
+        addCard(Zone.HAND, playerB, "Craw Wurm");
+        addCard(Zone.HAND, playerB, "Recurring Nightmare");
+        addCard(Zone.BATTLEFIELD, playerB, "Birds of Paradise");
+        addCard(Zone.GRAVEYARD, playerB, "Serra Angel");
+        setStopAt(1, PhaseStep.PRECOMBAT_MAIN);
+        execute();
+        mage.player.ai.StrategicPlan plan = new mage.player.ai.StrategicPlan(2, 4, 5, 3, true, true);
+        mage.target.TargetCard target = new mage.target.TargetCard(Zone.HAND, new mage.filter.FilterCard());
+        mage.cards.Cards hand = currentGame.getPlayer(playerB.getId()).getHand();
+        java.util.List<mage.MageItem> choices = new java.util.ArrayList<>(hand.getCards(currentGame));
+        choices.sort(java.util.Comparator.comparing(i -> ((mage.cards.Card) i).getName()));
+        plan.prioritize(currentGame, playerA, target, mage.constants.Outcome.Benefit, choices, null, null);
+        org.junit.Assert.assertEquals("Craw Wurm", ((mage.cards.Card) choices.get(0)).getName());
+        currentGame.getState().getRevealed().add("hand", hand);
+        plan.prioritize(currentGame, playerA, target, mage.constants.Outcome.Benefit, choices, null, null);
+        org.junit.Assert.assertEquals("Recurring Nightmare", ((mage.cards.Card) choices.get(0)).getName());
+    }
 }

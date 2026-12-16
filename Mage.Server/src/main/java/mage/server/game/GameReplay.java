@@ -17,7 +17,7 @@ import java.util.UUID;
 import java.util.zip.GZIPInputStream;
 
 /**
- * Replay system, outdated and not used. TODO: delete
+ * Cursor over a recorded game. The index denotes the displayed frame.
  *
  * @author BetaSteward_at_googlemail.com
  */
@@ -30,33 +30,38 @@ public class GameReplay {
     private int stateIndex;
 
     public GameReplay(UUID gameId) {
-        this.game = loadGame(gameId);
+        this(loadGame(gameId));
+    }
+
+    GameReplay(Game game) {
+        if (game == null || game.getGameStates() == null || game.getGameStates().getSize() == 0) {
+            throw new IllegalStateException("No recorded frames");
+        }
+        this.game = game;
         this.savedGame = game.getGameStates();
     }
 
     public void start() {
-        this.stateIndex = 0;
+        this.stateIndex = -1;
     }
 
     public GameState next() {
-        if (this.stateIndex < savedGame.getSize()) {
-            return savedGame.get(stateIndex++);
+        if (stateIndex + 1 < savedGame.getSize()) {
+            return savedGame.get(++stateIndex);
         }
         return null;
     }
 
     public GameState previous() {
-        if (this.stateIndex > 0) {
-            return savedGame.get(--stateIndex);
-        }
-        return null;
+        stateIndex = Math.max(0, stateIndex - 1);
+        return savedGame.get(stateIndex);
     }
 
     public Game getGame() {
         return this.game;
     }
 
-    private Game loadGame(UUID gameId) {
+    private static Game loadGame(UUID gameId) {
         try (InputStream file = Files.newInputStream(Paths.get("saved/" + gameId.toString() + ".game"));
              InputStream buffer = new BufferedInputStream(file);
              InputStream gzip = new GZIPInputStream(buffer);

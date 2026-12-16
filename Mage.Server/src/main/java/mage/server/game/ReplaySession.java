@@ -40,10 +40,15 @@ public class ReplaySession implements GameCallback {
     }
 
     public synchronized void next(int moves) {
+        GameState frame = null;
         for (int i = 0; i < moves; i++) {
-            replay.next();
+            GameState next = replay.next();
+            if (next == null) {
+                break;
+            }
+            frame = next;
         }
-        updateGame(replay.next(), replay.getGame());
+        updateGame(frame, replay.getGame());
     }
 
     public synchronized void previous() {

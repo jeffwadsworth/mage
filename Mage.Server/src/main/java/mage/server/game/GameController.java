@@ -101,7 +101,7 @@ public class GameController implements GameCallback {
         this.chatId = managerFactory.chatManager().createGameChatSession(game);
         this.userRequestingRollback = null;
         this.game = game;
-        this.game.setSaveGame(managerFactory.configSettings().isSaveGameActivated());
+        this.game.setSaveGame(game.isSaveGame() || managerFactory.configSettings().isSaveGameActivated());
         this.tableId = tableId;
         this.choosingPlayerId = choosingPlayerId;
         this.gameOptions = gameOptions;
@@ -1054,6 +1054,12 @@ public class GameController implements GameCallback {
     }
 
     public boolean saveGame() {
+        try {
+            Files.createDirectories(Paths.get("saved"));
+        } catch (IOException ex) {
+            logger.error("Cannot create replay directory", ex);
+            return false;
+        }
         return saveGame(game, Paths.get("saved", game.getId().toString() + ".game"));
     }
 

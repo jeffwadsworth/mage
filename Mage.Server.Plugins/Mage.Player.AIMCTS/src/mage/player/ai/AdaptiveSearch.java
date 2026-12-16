@@ -28,6 +28,15 @@ final class AdaptiveSearch {
             return Math.max(0.025 / Math.sqrt(Math.max(1, count)), error());
         }
 
+        // A productive land drop can win a statistical tie. Do not extend
+        // that preference to spending a card, paying life or an observed loss.
+        double lead(boolean demonstrated, boolean development) {
+            if (development && count >= 2 && mean >= 0) {
+                return mean + 0.001;
+            }
+            return mean - (demonstrated ? 0 : margin() * 0.5);
+        }
+
         boolean supportsSpending() {
             return count >= 2 && mean > margin();
         }
@@ -99,6 +108,23 @@ final class AdaptiveSearch {
     }
 
     List<MCTSNodeNextAction> round() {
+        // Keep pass in every paired comparison. After surveying the field,
+        // confirm two plausible leaders before another full-width round.
+        if (active.size() > 4 && rounds % 3 != 0
+                && active.stream().skip(1).allMatch(move -> stats(move).count > 0)) {
+            List<MCTSNodeNextAction> focus = new ArrayList<>();
+            focus.add(reference);
+            for (int i = 1; i < active.size() && focus.size() < 3; i++) {
+                MCTSNodeNextAction move = active.get(i);
+                Evidence e = stats(move);
+                if (e.count < 3 && e.mean + e.margin() >= 0) {
+                    focus.add(move);
+                }
+            }
+            if (focus.size() > 1) {
+                return focus;
+            }
+        }
         return new ArrayList<>(active);
     }
 
@@ -109,7 +135,14 @@ final class AdaptiveSearch {
         if (active.size() <= 2) {
             return;
         }
-        active.subList(1, active.size()).sort((a, b) -> Double.compare(stats(b).mean, stats(a).mean));
+        active.subList(1, active.size()).sort((a, b) -> {
+            Evidence left = stats(a), right = stats(b);
+            // Finish interrupted surveys before resampling the same prefix.
+            if ((left.count == 0) != (right.count == 0)) {
+                return left.count == 0 ? -1 : 1;
+            }
+            return Double.compare(right.mean, left.mean);
+        });
         if (rounds < (competingTargets ? 3 : 2)) {
             return;
         }

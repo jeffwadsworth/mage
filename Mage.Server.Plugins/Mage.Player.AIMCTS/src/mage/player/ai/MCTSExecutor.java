@@ -54,6 +54,9 @@ final class MCTSExecutor {
     private int turnLimit;
     private Random random;
     private AdaptiveSearch adaptive;
+    private ManaDevelopment development;
+    private final java.util.Set<String> productive = new java.util.HashSet<>();
+    private final java.util.Set<String> riskyDevelopment = new java.util.HashSet<>();
     private final java.util.Set<String> uncertain = new java.util.HashSet<>();
 
     void requireEvidence(PriorityNextAction move) {
@@ -188,6 +191,10 @@ final class MCTSExecutor {
         if (decision == NextAction.PRIORITY) {
             java.util.Set<String> seen = new java.util.HashSet<>();
             moves.removeIf(move -> !seen.add(move.key));
+            if (plan == null || plan.resources) {
+                ManaDevelopment.entryChoices(initial, actor, moves, () -> expired()
+                        || System.nanoTime() - start > budget / 6);
+            }
         }
         if (moves.size() >= 12 && available > budget) {
             // Leave time for combat and later priority windows.
@@ -302,6 +309,9 @@ final class MCTSExecutor {
             return moves.get(0);
         }
         adaptive = new AdaptiveSearch(moves);
+        if (decision == NextAction.PRIORITY && (plan == null || plan.resources)) {
+            development = new ManaDevelopment(initial, player);
+        }
         // An irreversible choice among targets needs independent comparisons.
         // Spend the extra samples on breadth before extending the horizon.
         int attemptLimit = iterations;
@@ -442,7 +452,8 @@ final class MCTSExecutor {
                 continue;
             }
             AdaptiveSearch.Evidence e = adaptive.stats(move);
-            if (e.count == 0 || e.mean <= 0) {
+            boolean developing = productive.contains(move.key) && !riskyDevelopment.contains(move.key);
+            if (e.count == 0 || e.mean < 0 || e.mean == 0 && !developing) {
                 continue;
             }
             if (uncertain.contains(move.key) && (!e.convincing() || e.mean < 0.04)) {
@@ -451,11 +462,11 @@ final class MCTSExecutor {
             }
             boolean demonstrated = immediate.containsKey(move.key) || continuations.containsKey(move.key)
                     || root.child(move.key).mean() == 1 && e.count >= 3;
-            boolean risky = costly(move) || move instanceof PriorityNextAction
+            boolean risky = costly(move) || riskyDevelopment.contains(move.key) || move instanceof PriorityNextAction
                     && ((PriorityNextAction) move).usesRivalPermanent(actor, game);
             boolean land = move instanceof PriorityNextAction
                     && ((PriorityNextAction) move).ability() instanceof mage.abilities.PlayLandAbility;
-            if (!land && (e.count < (risky ? 3 : 2) || adaptive.needsConfirmation(move))) {
+            if ((risky || !land) && (e.count < (risky ? 3 : 2) || adaptive.needsConfirmation(move))) {
                 note(game, move, "too few paired samples");
                 continue;
             }
@@ -468,7 +479,7 @@ final class MCTSExecutor {
                 note(game, move, "insufficient paired evidence");
                 continue;
             }
-            double score = e.mean - (demonstrated ? 0 : e.margin() * 0.5);
+            double score = e.lead(demonstrated, developing && !risky);
             if (score > lead) {
                 lead = score;
                 best = move;
@@ -533,6 +544,25 @@ final class MCTSExecutor {
         }
         double coverage = decision == NextAction.PRIORITY && !move.isPass()
                 ? lostCoverage(live, sim, actor) : 0;
+        boolean land = move instanceof PriorityNextAction
+                && ((PriorityNextAction) move).ability() instanceof mage.abilities.PlayLandAbility;
+        double progress = 0;
+        double response = 0;
+        if (development != null && !move.isPass()) {
+            if (land) {
+                progress = development.progress(sim);
+                if (current.getLife() < live.getPlayer(actor).getLife()
+                        || current.getHand().size() + 1 < live.getPlayer(actor).getHand().size()
+                        || sim.getBattlefield().getAllActivePermanents(actor).size()
+                        <= live.getBattlefield().getAllActivePermanents(actor).size()) {
+                    riskyDevelopment.add(move.key);
+                } else if (progress > 0) {
+                    productive.add(move.key);
+                }
+            } else {
+                response = development.responseCost(sim);
+            }
+        }
         boolean paidLife = costly(move) && current.getLife() < live.getPlayer(actor).getLife();
         if (paidLife && current.getLife() <= 0) {
             return Double.NaN;
@@ -556,7 +586,12 @@ final class MCTSExecutor {
         } else if (reward > 0 && reward < 1) {
             // Give a small preference to a verified gain now over relying
             // on a future opportunity to make the same play.
-            reward = Math.max(0.001, Math.min(0.99, reward - coverage
+            // Use the first, pass-only rollout to credit resolved ramp and
+            // fixing without attributing later unrelated land drops to it.
+            if (development != null && quick && !land && !move.isPass()) {
+                progress = development.progress(sim);
+            }
+            reward = Math.max(0.001, Math.min(0.99, reward - coverage + progress - response
                     + Math.min(0.02, 0.005 * immediate.getOrDefault(move.key, 0.0))));
         }
         if (plan != null) {

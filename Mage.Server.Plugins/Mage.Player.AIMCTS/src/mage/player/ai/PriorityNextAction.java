@@ -171,7 +171,13 @@ final class PriorityNextAction extends MCTSNodeNextAction {
     }
 
     PriorityNextAction(UUID actor, ActivatedAbility ability, String costChoice) {
-        super(actor, describe(ability) + (costChoice == null ? "" : "/cost=" + costChoice));
+        this(actor, ability, costChoice, null);
+    }
+
+    PriorityNextAction(UUID actor, ActivatedAbility ability, String costChoice, ResolutionChoices entry) {
+        super(actor, describe(ability) + (costChoice == null ? "" : "/cost=" + costChoice)
+                + (entry == null ? "" : "/entry=" + entry.describe()));
+        this.resolution = entry;
         this.costChoice = costChoice;
         this.ability = ability;
     }

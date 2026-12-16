@@ -112,4 +112,86 @@ public class MonteAdaptiveTest extends CardTestPlayerBaseWithMonteCarloAIHelps {
         org.junit.Assert.assertTrue(currentGame.getBattlefield().getAllActivePermanents(playerA.getId())
                 .stream().anyMatch(p -> p.isLand(currentGame) && !p.isTapped()));
     }
+
+    @Test
+    public void doNotProtectFromExile() {
+        addCard(Zone.BATTLEFIELD, playerA, "Plains");
+        addCard(Zone.HAND, playerA, "Swords to Plowshares");
+        addCard(Zone.BATTLEFIELD, playerB, "Plains", 2);
+        addCard(Zone.BATTLEFIELD, playerB, "Serra Angel");
+        addCard(Zone.HAND, playerB, "Ephemeral Shields");
+        castSpell(1, PhaseStep.PRECOMBAT_MAIN, playerA, "Swords to Plowshares", "Serra Angel");
+        aiPlayStep(1, PhaseStep.PRECOMBAT_MAIN, playerB);
+        setStopAt(1, PhaseStep.BEGIN_COMBAT);
+        execute();
+        assertHandCount(playerB, "Ephemeral Shields", 1);
+        assertExileCount(playerB, "Serra Angel", 1);
+    }
+
+    @Test
+    public void regenerateInResponseToDestruction() {
+        addCard(Zone.BATTLEFIELD, playerA, "Swamp", 3);
+        addCard(Zone.HAND, playerA, "Murder");
+        addCard(Zone.BATTLEFIELD, playerB, "Swamp");
+        addCard(Zone.BATTLEFIELD, playerB, "Skeletal Wurm");
+        castSpell(1, PhaseStep.PRECOMBAT_MAIN, playerA, "Murder", "Skeletal Wurm");
+        aiPlayStep(1, PhaseStep.PRECOMBAT_MAIN, playerB);
+        setStopAt(1, PhaseStep.BEGIN_COMBAT);
+        execute();
+        assertPermanentCount(playerB, "Skeletal Wurm", 1);
+        assertTappedCount("Skeletal Wurm", true, 1);
+    }
+
+    @Test
+    public void noSpeculativeRegeneration() {
+        addCard(Zone.BATTLEFIELD, playerA, "Swamp", 2);
+        addCard(Zone.BATTLEFIELD, playerA, "Skeletal Wurm");
+        mainPhase();
+        assertTappedCount("Swamp", false, 2);
+    }
+
+    @Test
+    public void takeOpenLethalBeforeSpendingMana() {
+        setLife(playerB, 4);
+        addCard(Zone.BATTLEFIELD, playerA, "Nightmare Shepherd");
+        addCard(Zone.BATTLEFIELD, playerA, "Swamp", 3);
+        addCard(Zone.HAND, playerA, "Murder");
+        addCard(Zone.BATTLEFIELD, playerB, "Craw Wurm");
+        aiPlayStep(1, PhaseStep.PRECOMBAT_MAIN, PhaseStep.END_COMBAT, playerA);
+        setStopAt(1, PhaseStep.END_TURN);
+        execute();
+        assertWonTheGame(playerA);
+        assertHandCount(playerA, "Murder", 1);
+    }
+
+    @Test
+    public void protectAfterBlockersWhenDamageWouldKill() {
+        addCard(Zone.BATTLEFIELD, playerA, "Grizzly Bears");
+        addCard(Zone.BATTLEFIELD, playerA, "Plains", 2);
+        addCard(Zone.HAND, playerA, "Ephemeral Shields");
+        addCard(Zone.BATTLEFIELD, playerB, "Silvercoat Lion");
+        attack(1, playerA, "Grizzly Bears");
+        block(1, playerB, "Silvercoat Lion", "Grizzly Bears");
+        aiPlayStep(1, PhaseStep.DECLARE_BLOCKERS, playerA);
+        setStopAt(1, PhaseStep.END_TURN);
+        execute();
+        assertPermanentCount(playerA, "Grizzly Bears", 1);
+        assertGraveyardCount(playerB, "Silvercoat Lion", 1);
+        assertGraveyardCount(playerA, "Ephemeral Shields", 1);
+    }
+
+    @Test
+    public void saveProtectionWhenDamageIsHarmless() {
+        addCard(Zone.BATTLEFIELD, playerA, "Craw Wurm");
+        addCard(Zone.BATTLEFIELD, playerA, "Plains", 2);
+        addCard(Zone.HAND, playerA, "Ephemeral Shields");
+        addCard(Zone.BATTLEFIELD, playerB, "Silvercoat Lion");
+        attack(1, playerA, "Craw Wurm");
+        block(1, playerB, "Silvercoat Lion", "Craw Wurm");
+        aiPlayStep(1, PhaseStep.DECLARE_BLOCKERS, playerA);
+        setStopAt(1, PhaseStep.END_TURN);
+        execute();
+        assertPermanentCount(playerA, "Craw Wurm", 1);
+        assertHandCount(playerA, "Ephemeral Shields", 1);
+    }
 }

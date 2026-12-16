@@ -1055,9 +1055,23 @@ public class GameController implements GameCallback {
 
     public boolean saveGame() {
         try {
+            Table table = managerFactory.tableManager().getTable(tableId);
+            if (table != null && table.isTournamentSubTable() && table.getTournament().getOptions().isWatchingAllowed()
+                    && !table.getTournament().getOptions().getPlayerTypes().isEmpty()
+                    && table.getTournament().getOptions().getPlayerTypes().stream().allMatch(type -> type.isAI())
+                    && game.getPlayers().values().stream().noneMatch(Player::isHuman)) {
+                mage.game.tournament.Tournament event = table.getTournament();
+                String players = table.getMatch().getPlayers().stream().map(MatchPlayer::getName)
+                        .collect(java.util.stream.Collectors.joining(" vs "));
+                String label = new java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss").format(event.getStartTime())
+                        + "  " + event.getOptions().getName() + "  " + event.getId().toString().substring(0, 8)
+                        + "  Round " + event.getRounds().size() + "  " + players
+                        + "  Game " + table.getMatch().getGamesInfo().size();
+                return GameReplay.archive(game, GameReplay.ARCHIVE, label);
+            }
             Files.createDirectories(Paths.get("saved"));
         } catch (IOException ex) {
-            logger.error("Cannot create replay directory", ex);
+            logger.error("Cannot save replay " + game.getId(), ex);
             return false;
         }
         return saveGame(game, Paths.get("saved", game.getId().toString() + ".game"));

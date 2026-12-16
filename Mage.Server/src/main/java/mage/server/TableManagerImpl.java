@@ -37,6 +37,43 @@ public class TableManagerImpl implements TableManager {
     private final DateFormat formatter = new SimpleDateFormat("HH:mm:ss");
 
     private final ConcurrentHashMap<UUID, TableController> controllers = new ConcurrentHashMap<>();
+    // The pairing outlives individual games, including the gap while a replay is written.
+    private final Pairings<TableController> pairings = new Pairings<>();
+
+    static final class Pairings<T> {
+        private final Map<UUID, Map<UUID, T>> children = new HashMap<>();
+
+        synchronized void register(UUID parent, UUID id, T controller) {
+            children.computeIfAbsent(parent, key -> new HashMap<>()).put(id, controller);
+        }
+
+        synchronized void remove(UUID id) {
+            children.remove(id);
+            children.values().removeIf(entries -> {
+                entries.remove(id);
+                return entries.isEmpty();
+            });
+        }
+
+        synchronized boolean owns(UUID parent, UUID id, T controller) {
+            return controller != null && children.getOrDefault(parent, Collections.emptyMap()).get(id) == controller;
+        }
+
+        // Called under the same monitor as explicit removal. Never replace another controller.
+        synchronized void repair(Map<UUID, T> live, java.util.function.BiConsumer<UUID, T> restore) {
+            children.forEach((parent, entries) -> {
+                if (live.containsKey(parent)) {
+                    entries.forEach((id, owner) -> {
+                        T current = live.get(id);
+                        if (current == null || current == owner) {
+                            restore.accept(id, owner);
+                        }
+                    });
+                }
+            });
+        }
+    }
+
     private final ReadWriteLock controllersLock = new ReentrantReadWriteLock();
 
     private final ConcurrentHashMap<UUID, Table> tables = new ConcurrentHashMap<>();
@@ -134,10 +171,7 @@ public class TableManagerImpl implements TableManager {
 
     @Override
     public Optional<TableController> getController(UUID tableId) {
-        if (controllers.containsKey(tableId)) {
-            return Optional.of(controllers.get(tableId));
-        }
-        return Optional.empty();
+        return Optional.ofNullable(controllers.get(tableId));
     }
 
     @Override
@@ -266,9 +300,18 @@ public class TableManagerImpl implements TableManager {
      */
     @Override
     public void startTournamentSubMatch(UUID roomId, UUID tableId) {
-        if (controllers.containsKey(tableId)) {
-            controllers.get(tableId).startMatch();
+        TableController controller;
+        synchronized (pairings) {
+            controller = controllers.get(tableId);
+            if (controller == null) {
+                return;
+            }
+            UUID parent = controller.getTable().getParentTableId();
+            if (parent != null && controllers.containsKey(parent)) {
+                pairings.register(parent, tableId, controller);
+            }
         }
+        controller.startMatch();
     }
 
     @Override
@@ -296,11 +339,28 @@ public class TableManagerImpl implements TableManager {
 
     @Override
     public void endGame(UUID tableId) {
-        if (controllers.containsKey(tableId)) {
-            if (controllers.get(tableId).endGameAndStartNextGame()) {
-                removeTable(tableId);
-            }
+        if (!controllers.containsKey(tableId) || !tables.containsKey(tableId)) {
+            repairPairings();
         }
+        TableController controller = controllers.get(tableId);
+        if (controller == null) {
+            logger.warn("Game ended without a registered table " + tableId);
+        } else if (controller.endGameAndStartNextGame()) {
+            removeTable(tableId);
+        }
+    }
+
+    private void repairPairings() {
+        pairings.repair(controllers, (id, owner) -> {
+            if (tables.get(id) != null && tables.get(id) != owner.getTable()) {
+                return;
+            }
+            if (controllers.get(id) == null || tables.get(id) == null) {
+                logger.warn("Restoring tournament match table " + id);
+                putTables(id, owner.getTable());
+                putControllers(id, owner);
+            }
+        });
     }
 
     @Override
@@ -347,18 +407,16 @@ public class TableManagerImpl implements TableManager {
 
     @Override
     public void removeTable(UUID tableId) {
-        TableController tableController = controllers.get(tableId);
-        if (tableController != null) {
+        TableController tableController;
+        synchronized (pairings) {
+            pairings.remove(tableId);
             Lock w = controllersLock.writeLock();
             w.lock();
             try {
-                controllers.remove(tableId);
+                tableController = controllers.remove(tableId);
             } finally {
                 w.unlock();
             }
-            tableController.cleanUp();  // deletes the table chat and references to users
-
-            Table table = tables.get(tableId);
             w = tablesLock.writeLock();
             w.lock();
             try {
@@ -366,6 +424,10 @@ public class TableManagerImpl implements TableManager {
             } finally {
                 w.unlock();
             }
+        }
+        if (tableController != null) {
+            tableController.cleanUp();
+            Table table = tableController.getTable();
 
             Match match = table.getMatch();
             Game game = null;
@@ -427,6 +489,7 @@ public class TableManagerImpl implements TableManager {
             debugServerState();
         }
         logger.debug("TABLE HEALTH CHECK");
+        repairPairings();
         for (Table table : getTables()) {
             try {
                 if (table.getState() != TableState.FINISHED
@@ -434,6 +497,10 @@ public class TableManagerImpl implements TableManager {
                     // removeUserFromAllTablesAndChat tables and games not valid anymore
                     logger.debug(table.getId() + " [" + table.getName() + "] " + formatter.format(table.getStartTime() != null ? table.getStartTime() : table.getCreateTime()) + " (" + table.getState().toString() + ") " + (table.isTournament() ? "- Tournament" : ""));
                     getController(table.getId()).ifPresent(tableController -> {
+                        // A player leaving this game says nothing about the rest of the match.
+                        if (pairings.owns(table.getParentTableId(), table.getId(), tableController)) {
+                            return;
+                        }
                         if ((table.isTournament() && !tableController.isTournamentStillValid())
                                 || (!table.isTournament() && !tableController.isMatchTableStillValid())) {
                             try {

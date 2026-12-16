@@ -31,6 +31,8 @@ import mage.view.ChatMessage;
 import org.apache.log4j.Logger;
 
 import java.util.*;
+import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.BooleanSupplier;
 import java.util.Map.Entry;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ScheduledExecutorService;
@@ -836,6 +838,37 @@ public class TableController {
      * @return true if table can be closed
      */
     public boolean endGameAndStartNextGame() {
+        return transition.finish(this::finishGame);
+    }
+
+    // Sideboarding needs the controller monitor, so keep this lock separate.
+    private final MatchTransition transition = new MatchTransition();
+
+    static final class MatchTransition {
+        private final ReentrantLock lock = new ReentrantLock();
+
+        boolean finish(BooleanSupplier finishGame) {
+            lock.lock();
+            try {
+                return finishGame.getAsBoolean();
+            } finally {
+                lock.unlock();
+            }
+        }
+
+        boolean isHealthy(BooleanSupplier checkPlayers) {
+            if (!lock.tryLock()) {
+                return true;
+            }
+            try {
+                return checkPlayers.getAsBoolean();
+            } finally {
+                lock.unlock();
+            }
+        }
+    }
+
+    private boolean finishGame() {
         // get player that chooses who goes first
         Game game = match.getGame();
         if (game == null) {
@@ -845,8 +878,12 @@ public class TableController {
         UUID choosingPlayerId = match.getChooser();
         match.endGame();
         if (game.isSaveGame() && !game.isSimulation()) {
-            if (managerFactory.gameManager().saveGame(game.getId())) {
-                match.setReplayAvailable(true);
+            try {
+                if (managerFactory.gameManager().saveGame(game.getId())) {
+                    match.setReplayAvailable(true);
+                }
+            } catch (RuntimeException ex) {
+                logger.error("Could not save replay for game " + game.getId(), ex);
             }
         }
         managerFactory.gameManager().removeGame(game.getId());
@@ -1063,6 +1100,10 @@ public class TableController {
     }
 
     public boolean isMatchTableStillValid() {
+        return transition.isHealthy(this::checkMatchPlayers);
+    }
+
+    private boolean checkMatchPlayers() {
         // removes active match only, not tourney
         if (table.isTournament()) {
             return true;

@@ -695,6 +695,11 @@ public class TableController {
             gameOptions.perPlayerEmblemCards = match.getOptions().getPerPlayerEmblemCards();
             gameOptions.globalEmblemCards = match.getOptions().getGlobalEmblemCards();
             match.getGame().setGameOptions(gameOptions);
+            // Only auto-record spectator-enabled events with no human entrants.
+            if (table.isTournamentSubTable() && table.getTournament().getOptions().isWatchingAllowed()
+                    && table.getTournament().getOptions().getPlayerTypes().stream().allMatch(type -> type.isAI())) {
+                match.getGame().setSaveGame(true);
+            }
             managerFactory.gameManager().createGameSession(match.getGame(), userPlayerMap, table.getId(), choosingPlayerId, gameOptions);
             String creator = null;
             StringBuilder opponent = new StringBuilder();
@@ -764,6 +769,10 @@ public class TableController {
                         logger.info(new StringBuilder("User ").append(user.getName()).append(" tournament started: ").append(tournament.getId()).append(" userId: ").append(user.getId()));
                         user.ccTournamentStarted(table.getId(), tournament.getId(), entry.getValue());
                     });
+                }
+                if (userPlayerMap.isEmpty()) {
+                    managerFactory.userManager().getUser(userId).ifPresent(owner ->
+                            owner.ccShowTournament(table.getId(), tournament.getId()));
                 }
                 ServerMessagesUtil.instance.incTournamentsStarted();
             }
@@ -835,7 +844,7 @@ public class TableController {
         ThreadUtils.setGameThreadStatus(game.getId(), ThreadUtils.THREAD_GAME_STATUS_AFTER_GAME);
         UUID choosingPlayerId = match.getChooser();
         match.endGame();
-        if (managerFactory.configSettings().isSaveGameActivated() && !game.isSimulation()) {
+        if (game.isSaveGame() && !game.isSimulation()) {
             if (managerFactory.gameManager().saveGame(game.getId())) {
                 match.setReplayAvailable(true);
             }

@@ -261,7 +261,7 @@ final class MaterialReview {
                     return throughDamage ? "same combat result as passing" : "wait for a useful combat window";
                 }
             }
-            if (impact.checkEffect && !paidOff && (impact.damageOnly() || !visibleChange(baseline, after, ability.getSourceId()))) {
+            if (impact.checkEffect && !paidOff) {
                 return "no payoff over passing";
             }
             if (paidOff && throughDamage && impact.temporaryPump) {
@@ -452,7 +452,8 @@ final class MaterialReview {
                 if (attacking && other.canBlock(old.getId(), before) && !next.canBlock(now.getId(), after)) {
                     return true;
                 }
-                if (!attacking && !old.canBlock(other.getId(), before) && now.canBlock(next.getId(), after)) {
+                if (!attacking && before.getCombat().getAttackers().contains(other.getId())
+                        && !old.canBlock(other.getId(), before) && now.canBlock(next.getId(), after)) {
                     return true;
                 }
             }

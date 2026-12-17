@@ -17,7 +17,9 @@ import mage.game.Game;
 import mage.game.permanent.Permanent;
 import mage.players.Player;
 
+import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Set;
 import java.util.UUID;
 
@@ -27,13 +29,15 @@ final class PlayImpact {
     boolean rivalBenefit;
     boolean temporaryPump;
     boolean checkEffect;
-    boolean zero;
+    private boolean zero;
+    private final Game initial;
     private boolean damageOnly = true;
     private boolean combatOnly = true;
     private boolean pump;
     private int effects;
 
     PlayImpact(ActivatedAbility ability, Game game, UUID actor) {
+        initial = game;
         if (ability instanceof SpellAbility && game.getCard(ability.getSourceId()) != null
                 && game.getCard(ability.getSourceId()).isPermanent(game)) {
             return;
@@ -44,7 +48,13 @@ final class PlayImpact {
         if (effects == 0) {
             inspect(ability.getModes().getMode(), ability, game, actor);
         }
-        zero = ability.getManaCostsToPay().getVariableCosts().stream().anyMatch(c -> c.getAmount() == 0);
+        // A selected nonmana payment lives on the option, not the copied cost
+        // (which may still contain its default amount until the spell is cast).
+        Integer payment = PriorityNextAction.payment(ability);
+        zero = ability.getManaCostsToPay().getVariableCosts().stream().anyMatch(c -> c.getAmount() == 0)
+                || Integer.valueOf(0).equals(payment)
+                || payment == null && !ability.getCosts().getVariableCosts().isEmpty()
+                && ability.getCostsTagMap() != null && Integer.valueOf(0).equals(ability.getCostsTagMap().get("X"));
         checkEffect = zero || effects > 0 && damageOnly;
         temporaryPump = pump && combatOnly && ability instanceof ActivatedAbilityImpl
                 && ((ActivatedAbilityImpl) ability).getTiming() == TimingRule.INSTANT
@@ -82,8 +92,47 @@ final class PlayImpact {
         }
     }
 
-    boolean damageOnly() {
-        return effects > 0 && damageOnly;
+    // Compare only objects created since the fork by characteristics. Matching
+    // each once preserves multiplicity and never masks loss of an existing object.
+    private boolean gainedMaterial(Game more, Game less, UUID controller) {
+        List<Permanent> created = new ArrayList<>();
+        for (Permanent p : less.getBattlefield().getAllActivePermanents(controller)) {
+            if (initial.getPermanent(p.getId()) == null) {
+                created.add(p);
+            }
+        }
+        for (Permanent p : more.getBattlefield().getAllActivePermanents(controller)) {
+            if (initial.getPermanent(p.getId()) != null) {
+                Permanent other = less.getPermanent(p.getId());
+                if (other == null || !controller.equals(other.getControllerId())) {
+                    return true;
+                }
+                continue;
+            }
+            int i = 0;
+            while (i < created.size() && !equivalent(p, more, created.get(i), less)) {
+                i++;
+            }
+            if (i == created.size()) {
+                return true;
+            }
+            created.remove(i);
+        }
+        return false;
+    }
+
+    private static boolean equivalent(Permanent a, Game left, Permanent b, Game right) {
+        return a.isToken() == b.isToken() && a.getName().equals(b.getName())
+                && a.getCardType(left).equals(b.getCardType(right))
+                && a.getSubtype(left).equals(b.getSubtype(right))
+                && a.getPower().getValue() == b.getPower().getValue()
+                && a.getToughness().getValue() == b.getToughness().getValue()
+                && a.getDamage() == b.getDamage() && a.isTapped() == b.isTapped()
+                && a.getColor(left).equals(b.getColor(right))
+                && a.getAbilities().getRules().equals(b.getAbilities().getRules())
+                && a.getCounters(left).size() == b.getCounters(right).size()
+                && a.getCounters(left).entrySet().stream().allMatch(entry ->
+                b.getCounters(right).getCount(entry.getKey()) == entry.getValue().getCount());
     }
 
     boolean requiresProof() {
@@ -123,17 +172,18 @@ final class PlayImpact {
                     || !own && now.getLibrary().size() < old.getLibrary().size()) {
                 return true;
             }
-            if (own && result.getBattlefield().getAllActivePermanents(id).stream()
-                    .anyMatch(p -> base.getPermanent(p.getId()) == null)) {
+            if (own ? gainedMaterial(result, base, id) : gainedMaterial(base, result, id)) {
                 return true;
             }
             for (Permanent before : base.getBattlefield().getAllActivePermanents(id)) {
                 Permanent after = result.getPermanent(before.getId());
                 if (after == null || !id.equals(after.getControllerId())) {
-                    if (!own) {
-                        return true;
-                    }
+                    // Fresh objects with different IDs were matched above.
                     continue;
+                }
+                if (own && before.isTapped() && !after.isTapped()
+                        || !own && !before.isTapped() && after.isTapped()) {
+                    return true;
                 }
                 if (!own && (after.getDamage() > before.getDamage()
                         || after.getPower().getValue() < before.getPower().getValue()

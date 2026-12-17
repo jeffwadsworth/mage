@@ -12,6 +12,7 @@ import mage.abilities.effects.Effect;
 import mage.abilities.effects.common.continuous.BoostTargetEffect;
 import mage.abilities.effects.common.continuous.GainAbilityTargetEffect;
 import mage.abilities.effects.common.counter.AddCountersTargetEffect;
+import mage.cards.Card;
 import mage.constants.Zone;
 import mage.constants.Outcome;
 import mage.game.Game;
@@ -21,6 +22,7 @@ import mage.players.Player;
 import mage.players.PlayerImpl;
 import mage.target.Target;
 import mage.target.TargetAmount;
+import mage.target.common.TargetCardInLibrary;
 import org.apache.log4j.Logger;
 
 import java.util.*;
@@ -34,6 +36,26 @@ public final class SimulatedPlayer2 extends ComputerPlayer {
 
     private static final Logger logger = Logger.getLogger(SimulatedPlayer2.class);
 
+    // A search only improves the next draw while the selected card is still on top.
+    private UUID searchedCard;
+
+    @Override
+    public boolean searchLibrary(TargetCardInLibrary target, Ability source, Game game, UUID targetPlayerId) {
+        boolean found = super.searchLibrary(target, source, game, targetPlayerId);
+        if (found && getId().equals(targetPlayerId) && !target.getTargets().isEmpty()) {
+            searchedCard = target.getFirstTarget();
+        }
+        return found;
+    }
+
+    boolean hasSelectedDraw(Game game) {
+        if (searchedCard == null || getLibrary().size() == 0) {
+            return false;
+        }
+        Card top = getLibrary().getFromTop(game);
+        return top != null && searchedCard.equals(top.getId());
+    }
+
     private boolean isSimulatedPlayer;
     private Player originalPlayer; // copy of the original player, source of choices/results in tests
 
@@ -46,6 +68,7 @@ public final class SimulatedPlayer2 extends ComputerPlayer {
 
     public SimulatedPlayer2(final SimulatedPlayer2 player) {
         super(player);
+        this.searchedCard = player.searchedCard;
         this.isSimulatedPlayer = player.isSimulatedPlayer;
         this.originalPlayer = player.originalPlayer.copy();
     }
@@ -59,6 +82,7 @@ public final class SimulatedPlayer2 extends ComputerPlayer {
         this.isSimulatedPlayer = simPlayer.isSimulatedPlayer;
         this.originalPlayer = simPlayer.originalPlayer.copy();
         super.restore(simPlayer);
+        this.searchedCard = simPlayer.searchedCard;
     }
 
     @Override

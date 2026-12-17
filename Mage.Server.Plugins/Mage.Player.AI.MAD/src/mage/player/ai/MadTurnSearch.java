@@ -12,6 +12,7 @@ import mage.constants.Duration;
 import mage.constants.TimingRule;
 import mage.constants.Zone;
 import mage.cards.Card;
+import mage.counters.CounterType;
 import mage.abilities.common.PassAbility;
 import mage.constants.PhaseStep;
 import mage.abilities.effects.RestrictionEffect;
@@ -36,6 +37,7 @@ final class MadTurnSearch {
     private int remaining;
     private final int width;
     private StrategicPlan strategy;
+    private final Set<UUID> existingBattles = new HashSet<>();
     private int firstTurn;
     private int iteration;
     private boolean horizon;
@@ -182,6 +184,11 @@ final class MadTurnSearch {
         Game game = prepare(initial);
         strategy = ((ComputerPlayer) game.getPlayer(perspective)).getStrategy();
         firstTurn = game.getTurnNum();
+        for (Permanent permanent : game.getBattlefield().getAllActivePermanents()) {
+            if (permanent.isBattle(game)) {
+                existingBattles.add(permanent.getId());
+            }
+        }
         if (strategy != null && strategy.turns > 1) {
             for (Player player : game.getPlayers().values()) {
                 StrategicPlan.sampleHidden(perspective, player, game);
@@ -591,7 +598,7 @@ final class MadTurnSearch {
         return true;
     }
 
-    private static int evaluate(Game game, UUID player) {
+    private int evaluate(Game game, UUID player) {
         int score = GameStateEvaluator2.evaluate(player, game, false).getTotalScore();
         if (game.checkIfGameIsOver()) {
             return score;
@@ -606,8 +613,24 @@ final class MadTurnSearch {
             // The first two cards restore options. With a stocked hand,
             // the marginal value drops, especially for life-paid draws.
             int adjustment = -100 * reserve + 45 * cards + 60 * Math.min(2, cards);
+            // A selected next draw is worth less than a card already in hand.
+            if (current.getId().equals(player) && current instanceof SimulatedPlayer2
+                    && ((SimulatedPlayer2) current).hasSelectedDraw(game)) {
+                adjustment += 45;
+            }
             int available = 0;
             for (Permanent permanent : game.getBattlefield().getAllActivePermanents(current.getId())) {
+                // Two damage to a healthy player is worth 200. Prefer reducing an
+                // opposing walker's options, then progressing our own battle.
+                if (permanent.isPlaneswalker(game) && !current.getId().equals(player)) {
+                    adjustment += 150 * Math.min(8, permanent.getCounters(game).getCount(CounterType.LOYALTY));
+                }
+                // Score remaining defense so defeating a battle retains the credit
+                // for progress. Do not penalize casting a new battle in this line.
+                if (permanent.isBattle(game) && existingBattles.contains(permanent.getId())
+                        && permanent.getProtectorId() != null && !current.getId().equals(permanent.getProtectorId())) {
+                    adjustment -= 125 * Math.min(8, permanent.getCounters(game).getCount(CounterType.DEFENSE));
+                }
                 if (permanent.isTapped()) {
                     adjustment += permanent.isCreature(game) ? -80 : ArtificialScoringSystem.getTappedScore(game, permanent);
                 } else if (available < 3 && (!permanent.isCreature(game) || !permanent.hasSummoningSickness())

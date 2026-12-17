@@ -66,8 +66,11 @@ public class TestFrameworkCanPlayAITest extends CardTestPlayerBaseWithAIHelps {
         //
         addCard(Zone.BATTLEFIELD, playerA, "Aggressive Mining", 1); // disable land play
 
-        // AI must play one time and make all choices on cast
+        // Wait until blocks are known before paying the discard cost for lethal.
         aiPlayPriority(1, PhaseStep.PRECOMBAT_MAIN, playerA);
+        checkHandCardCount("hold the pump", 1, PhaseStep.BEGIN_COMBAT, playerA, "Mountain", 3);
+        attack(1, playerA, "Aven Trooper");
+        aiPlayPriority(1, PhaseStep.DECLARE_BLOCKERS, playerA);
 
         setStopAt(1, PhaseStep.END_TURN);
         setStrictChooseMode(true);

@@ -183,8 +183,8 @@ public class HexproofTest extends CardTestPlayerBaseWithAIHelps {
         // no discarded cards
         assertGraveyardCount(playerA, 0);
         assertGraveyardCount(playerB, 0);
-        // no activated abilities
-        assertCounterCount(playerA, "Liliana Vess", CounterType.LOYALTY, 5 - 2); // search library for -2
+        // Choose the library search over passing or discarding our own card.
+        assertCounterCount(playerA, "Liliana Vess", CounterType.LOYALTY, 3);
     }
 
     @Test
@@ -213,8 +213,8 @@ public class HexproofTest extends CardTestPlayerBaseWithAIHelps {
         // no discarded cards
         assertGraveyardCount(playerA, 0);
         assertGraveyardCount(playerB, 1); // Veil of Summer
-        // no activated abilities
-        assertCounterCount(playerA, "Liliana Vess", CounterType.LOYALTY, 5 - 2); // search library for -2
+        // Choose the library search over passing or discarding our own card.
+        assertCounterCount(playerA, "Liliana Vess", CounterType.LOYALTY, 3);
     }
 
     @Test

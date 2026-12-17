@@ -32,6 +32,21 @@ public class MonteProgressTest extends CardTestPlayerBaseWithMonteCarloAIHelps {
     }
 
     @Test
+    public void reserveTimeForFreshPairsOnWideBoards() {
+        List<MCTSNodeNextAction> moves = new java.util.ArrayList<>();
+        for (int i = 0; i < 20; i++) {
+            moves.add(new PriorityNextAction(java.util.UUID.randomUUID(), new mage.abilities.common.PassAbility()));
+        }
+        AdaptiveSearch wide = new AdaptiveSearch(moves);
+        AdaptiveSearch narrow = new AdaptiveSearch(moves.subList(0, 4));
+        assertEquals(450L, wide.surveyBudget(900L));
+        assertEquals(600L, narrow.surveyBudget(900L));
+        wide.record(moves.get(1), 0.573, 0.471, 1);
+        wide.finish(450, 1);
+        assertEquals(java.util.Arrays.asList(moves.get(0), moves.get(1)), wide.confirmations());
+    }
+
+    @Test
     public void developInsteadOfPassingOnCrowdedBoard() {
         setLife(playerB, 7);
         addCard(BATTLEFIELD, playerA, "Forest", 5);

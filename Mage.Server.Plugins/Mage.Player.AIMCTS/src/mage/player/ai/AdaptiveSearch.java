@@ -99,6 +99,11 @@ final class AdaptiveSearch {
         deepest = Math.max(deepest, depth);
     }
 
+    long surveyBudget(long budget) {
+        // Wide priority searches need room for two more pass/leader pairs.
+        return active.size() > 10 ? budget / 2 : budget - budget / 3;
+    }
+
     int depth(int maximum, long remaining) {
         if (rounds == 0 || maximum == 1) {
             return 1;

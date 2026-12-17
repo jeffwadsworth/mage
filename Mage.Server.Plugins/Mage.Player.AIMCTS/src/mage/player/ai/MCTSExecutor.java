@@ -374,7 +374,8 @@ final class MCTSExecutor {
             attemptLimit = Math.max(attemptLimit, Math.max(iterations * 2, moves.size() * 3 + 6));
         }
         int attempts = 0;
-        long surveyLimit = budget - budget / 3;
+        long surveyLimit = decision == NextAction.PRIORITY
+                ? adaptive.surveyBudget(budget) : budget - budget / 3;
         boolean reserveComparisons = moves.size() > 4;
         while (attempts < attemptLimit && !expired()) {
             long roundStart = System.nanoTime();
@@ -394,8 +395,11 @@ final class MCTSExecutor {
                 maximum++;
             }
             turnLimit = focus ? 1 : adaptive.depth(maximum, budget - (roundStart - start));
-            quick = attempts == 0;
-            Game world = quick ? initial : sample(live);
+            // Recheck wide surveys at the same shallow horizon. Replaying
+            // every subsequent priority choice can exhaust the reserve on
+            // pass alone. Still sample a fresh world for each comparison.
+            quick = attempts == 0 || (focus && decision == NextAction.PRIORITY && moves.size() > 10);
+            Game world = attempts == 0 ? initial : sample(live);
             long seed = java.util.concurrent.ThreadLocalRandom.current().nextLong();
             double baseline = Double.NaN;
             int completed = 0;

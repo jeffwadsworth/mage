@@ -194,6 +194,23 @@ public class BattleDuelTest extends BattleBaseTest {
     }
 
     @Test
+    public void test_AI_LethalBeforeBattleOrPlaneswalker() {
+        setLife(playerB, 2);
+        addCard(Zone.BATTLEFIELD, playerA, "Plains", 3);
+        addCard(Zone.BATTLEFIELD, playerA, bear);
+        addCard(Zone.BATTLEFIELD, playerB, fayden);
+        addCard(Zone.HAND, playerA, belenon);
+
+        castSpell(1, PhaseStep.PRECOMBAT_MAIN, playerA, belenon);
+        aiPlayStep(1, PhaseStep.DECLARE_ATTACKERS, playerA);
+        setStrictChooseMode(true);
+        setStopAt(1, PhaseStep.END_TURN);
+        execute();
+
+        assertWonTheGame(playerA);
+    }
+
+    @Test
     public void test_AI_AttackPriority_TargetBattleInsteadPlayer() {
         addCard(Zone.BATTLEFIELD, playerA, "Plains", 3);
         addCard(Zone.BATTLEFIELD, playerA, bear);
@@ -201,7 +218,7 @@ public class BattleDuelTest extends BattleBaseTest {
 
         castSpell(1, PhaseStep.PRECOMBAT_MAIN, playerA, belenon);
 
-        // ai must attack planeswalker instead player
+        // Progress the battle when attacking the player would only deal incidental damage.
         aiPlayStep(1, PhaseStep.DECLARE_ATTACKERS, playerA);
 
         setStrictChooseMode(true);

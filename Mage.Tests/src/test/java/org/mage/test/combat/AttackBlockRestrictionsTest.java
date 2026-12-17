@@ -698,25 +698,26 @@ public class AttackBlockRestrictionsTest extends CardTestPlayerBaseWithAIHelps {
     }
 
     @Test
-    public void test_MustBeBlocked_many_blockers_bad_AI() {
+    public void test_MustBeBlocked_AITradesTwoMemnitesForAttacker() {
         // Fear of Being Hunted must be blocked if able.
         addCard(Zone.BATTLEFIELD, playerA, "Fear of Being Hunted"); // 4/2
         //
         addCard(Zone.BATTLEFIELD, playerB, "Memnite", 10); // 1/1
 
-        // ai don't want but must choose any bad memnite
+        // Two blockers kill the 4/2. One would leave it alive.
         attack(1, playerA, "Fear of Being Hunted");
         aiPlayStep(1, PhaseStep.DECLARE_BLOCKERS, playerB);
         checkAttackers("x1 attacker", 1, playerA, "Fear of Being Hunted");
-        checkBlockers("x1 optimal blocker", 1, playerB, "Memnite");
+        checkBlockers("two blockers trade", 1, playerB, "Memnite", "Memnite");
+        setChoiceAmount(playerA, 2, 2); // split the attacker's four damage
 
         setStrictChooseMode(true);
         setStopAt(1, PhaseStep.END_TURN);
         execute();
 
         assertLife(playerB, 20);
-        assertPermanentCount(playerA, "Fear of Being Hunted", 1);
-        assertGraveyardCount(playerB, "Memnite", 1); // x1 blocker die
+        assertGraveyardCount(playerA, "Fear of Being Hunted", 1);
+        assertGraveyardCount(playerB, "Memnite", 2);
     }
 
     @Test

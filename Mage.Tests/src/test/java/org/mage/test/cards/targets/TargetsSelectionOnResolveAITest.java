@@ -15,6 +15,16 @@ import org.junit.Test;
 public class TargetsSelectionOnResolveAITest extends TargetsSelectionBaseTest {
 
     @Test
+    public void test_KeepLastCardInsteadOfGainingOneLife() {
+        runChoice(Outcome.Benefit, 0, 3, 0, 1, false);
+    }
+
+    @Test
+    public void test_KeepLastTwoCardsInsteadOfGainingTwoLife() {
+        runChoice(Outcome.Benefit, 0, 3, 0, 2, false);
+    }
+
+    @Test
     public void test_OnResolve_Good_0_of_0() {
         run_PlayerChoose_OnResolve_AI(Outcome.Benefit, 0, 3, 0, 0);
     }

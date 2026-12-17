@@ -241,6 +241,22 @@ public class ConvokeTest extends CardTestPlayerBaseWithAIHelps {
     }
 
     @Test
+    public void test_AI_PreserveLargerAttackBeforeConvoke() {
+        addCard(Zone.HAND, playerA, "Stoke the Flames");
+        addCard(Zone.BATTLEFIELD, playerA, "Mountain", 2);
+        addCard(Zone.BATTLEFIELD, playerA, "Goblin Racketeer", 2);
+
+        aiPlayPriority(1, PhaseStep.PRECOMBAT_MAIN, playerA);
+        aiPlayStep(1, PhaseStep.DECLARE_ATTACKERS, playerA);
+        setStrictChooseMode(true);
+        setStopAt(1, PhaseStep.END_TURN);
+        execute();
+
+        assertHandCount(playerA, "Stoke the Flames", 1);
+        assertLife(playerB, 12);
+    }
+
+    @Test
     public void test_PlayConvoke_AI_FullPlay() {
         // {2}{R}{R}
         // Convoke (Your creatures can help cast this spell. Each creature you tap while casting this spell pays for {1} or one mana of that creature’s color.)
@@ -249,8 +265,8 @@ public class ConvokeTest extends CardTestPlayerBaseWithAIHelps {
         addCard(Zone.BATTLEFIELD, playerA, "Mountain", 2);
         addCard(Zone.BATTLEFIELD, playerA, "Goblin Racketeer", 2); // convoke pay
 
-        // AI must use special actions to pay as convoke and play card
-        aiPlayPriority(1, PhaseStep.PRECOMBAT_MAIN, playerA);
+        // After combat the creatures no longer have a profitable attack this turn.
+        aiPlayPriority(1, PhaseStep.POSTCOMBAT_MAIN, playerA);
 
         setStrictChooseMode(true);
         setStopAt(1, PhaseStep.END_TURN);

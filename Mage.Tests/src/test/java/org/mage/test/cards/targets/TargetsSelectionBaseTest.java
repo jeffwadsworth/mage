@@ -160,7 +160,11 @@ public class TargetsSelectionBaseTest extends CardTestPlayerBaseWithAIHelps {
     }
 
     protected void run_PlayerChoose_OnResolve_AI(Outcome outcome, int minTargets, int maxTargets, int aiMustChooseCardsCount, int availableCardsCount) {
-        // custom effect - select, exile and gain life
+        runChoice(outcome, minTargets, maxTargets, aiMustChooseCardsCount, availableCardsCount, true);
+    }
+
+    protected void runChoice(Outcome outcome, int minTargets, int maxTargets, int aiMustChooseCardsCount,
+                             int availableCardsCount, boolean forceActivation) {
         String startingText = "{T}: Select, exile and gain life";
         Ability ability = new SimpleActivatedAbility(
                 new SelectExileAndGainLifeCustomEffect(minTargets, maxTargets, outcome),
@@ -178,13 +182,18 @@ public class TargetsSelectionBaseTest extends CardTestPlayerBaseWithAIHelps {
 
         checkPlayableAbility("can activate any time (even with zero cards)", 1, PhaseStep.PRECOMBAT_MAIN, playerA, startingText, true);
 
-        // AI must see bad effect and select only halves of the max targets, e.g. 1 of 3
+        if (forceActivation) {
+            // Isolate choices on resolution from the decision to activate.
+            activateAbility(1, PhaseStep.PRECOMBAT_MAIN, playerA, startingText);
+        }
         aiPlayPriority(1, PhaseStep.PRECOMBAT_MAIN, playerA);
 
         setStrictChooseMode(true);
         setStopAt(1, PhaseStep.PRECOMBAT_MAIN);
         execute();
 
+        assertTapped("test choice", forceActivation);
+        assertHandCount(playerA, "Swamp", availableCardsCount - aiMustChooseCardsCount);
         assertExileCount(playerA, "Swamp", aiMustChooseCardsCount);
         assertLife(playerA, 20 + aiMustChooseCardsCount);
     }

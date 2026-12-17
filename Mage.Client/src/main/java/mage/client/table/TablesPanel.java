@@ -286,6 +286,53 @@ public class TablesPanel extends javax.swing.JPanel {
     /**
      * Creates new form TablesPanel
      */
+    private void showTournamentReplays(JButton button) {
+        mage.remote.Session session = SessionHandler.getSession();
+        if (session == null) {
+            return;
+        }
+        button.setEnabled(false);
+        new SwingWorker<java.util.Map<UUID, String>, Void>() {
+            @Override
+            protected java.util.Map<UUID, String> doInBackground() {
+                return session.tournamentReplays();
+            }
+
+            @Override
+            protected void done() {
+                button.setEnabled(true);
+                if (session != SessionHandler.getSession()) {
+                    return;
+                }
+                try {
+                    java.util.Map<UUID, String> entries = get();
+                    if (entries == null || entries.isEmpty()) {
+                        JOptionPane.showMessageDialog(TablesPanel.this, "No saved AI tournament games on this server.");
+                        return;
+                    }
+                    UUID[] ids = entries.keySet().toArray(new UUID[0]);
+                    String[] labels = Arrays.stream(ids).map(entries::get).toArray(String[]::new);
+                    JList<String> games = new JList<>(labels);
+                    games.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
+                    games.setSelectedIndex(0);
+                    JScrollPane list = new JScrollPane(games);
+                    list.setPreferredSize(new Dimension(740, 320));
+                    if (JOptionPane.showOptionDialog(TablesPanel.this, list, "Saved AI tournament games",
+                            JOptionPane.OK_CANCEL_OPTION, JOptionPane.PLAIN_MESSAGE, null,
+                            new String[]{"Replay", "Cancel"}, "Replay") == 0 && games.getSelectedIndex() >= 0
+                            && session == SessionHandler.getSession()) {
+                        session.replayGame(ids[games.getSelectedIndex()]);
+                    }
+                } catch (InterruptedException ex) {
+                    Thread.currentThread().interrupt();
+                } catch (ExecutionException ex) {
+                    LOGGER.error("Cannot load tournament recordings", ex);
+                    JOptionPane.showMessageDialog(TablesPanel.this, "Could not load tournament recordings.");
+                }
+            }
+        }.execute();
+    }
+
     public TablesPanel() {
 
         tableModel = new TablesTableModel();        
@@ -293,7 +340,11 @@ public class TablesPanel extends javax.swing.JPanel {
         gameChooser = new GameChooser();
 
         initComponents();
-        //  tableModel.setSession(session);
+        JButton recordings = new JButton("Tournament replays");
+        recordings.setToolTipText("Open AI tournament games automatically saved on this server");
+        recordings.addActionListener(e -> showTournamentReplays(recordings));
+        filterBar1.addSeparator();
+        filterBar1.add(recordings);
 
         // formatter
         MageTable.fixTimeFormatter(this.timeFormatter);

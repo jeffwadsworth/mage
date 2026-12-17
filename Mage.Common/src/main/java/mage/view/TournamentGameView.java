@@ -17,6 +17,12 @@ import mage.util.DateFormat;
 public class TournamentGameView implements Serializable {
     private static final long serialVersionUID = 1L;
 
+    private boolean replayAvailable;
+
+    public boolean isReplayAvailable() {
+        return replayAvailable;
+    }
+
     private final int roundNum;
     private final UUID matchId;
     private final UUID gameId;
@@ -25,7 +31,8 @@ public class TournamentGameView implements Serializable {
     private final String players;
     private final UUID tableId;
 
-    TournamentGameView(int roundNum, UUID matchId, UUID gameId, String state, String result, String players, UUID tableId) {
+    TournamentGameView(int roundNum, UUID matchId, UUID gameId, String state, String result, String players, UUID tableId, boolean replayAvailable) {
+        this.replayAvailable = replayAvailable;
         this.roundNum = roundNum;
         this.matchId = matchId;
         this.gameId = gameId;

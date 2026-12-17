@@ -31,6 +31,35 @@ final class MCTSExecutor {
     private long budget;
     private long ceiling;
     private long available;
+    private long complexityReserve;
+    private long ordinaryLimit;
+    private long extra;
+    private int focusedRounds;
+    private final java.util.Set<String> lowRisk = new java.util.HashSet<>();
+
+    MCTSExecutor withComplexityReserve(long nanos) {
+        complexityReserve = nanos;
+        return this;
+    }
+
+    static long extraAllowance(int choices, int permanents, int stack, long base, long reserve) {
+        if (choices <= 2 || reserve <= 0) {
+            return 0;
+        }
+        int level = choices >= 16 ? 3 : choices >= 8 ? 2 : choices >= 5 ? 1 : 0;
+        if (permanents >= 14 || stack >= 2) {
+            level++;
+        }
+        return Math.min(reserve, base * Math.min(3, level) / 3);
+    }
+
+    long extraUsed(long elapsed) {
+        return Math.min(extra, Math.max(0, elapsed - ordinaryLimit));
+    }
+
+    void verifiedGain(PriorityNextAction move) {
+        lowRisk.add(move.key);
+    }
     private boolean verifying;
     private boolean terminal;
     private int confirmations;
@@ -54,6 +83,9 @@ final class MCTSExecutor {
     private int turnLimit;
     private Random random;
     private AdaptiveSearch adaptive;
+    private ManaDevelopment development;
+    private final java.util.Set<String> productive = new java.util.HashSet<>();
+    private final java.util.Set<String> riskyDevelopment = new java.util.HashSet<>();
     private final java.util.Set<String> uncertain = new java.util.HashSet<>();
 
     void requireEvidence(PriorityNextAction move) {
@@ -161,6 +193,8 @@ final class MCTSExecutor {
         } finally {
             if (log != null) {
                 log.write(live, root, candidates, selected, status + (extended ? " extended" : "")
+                        + (extra > 0 ? " extraMs=" + TimeUnit.NANOSECONDS.toMillis(extra)
+                        + " focusedRounds=" + focusedRounds : "")
                         + (confirmations > 0 ? " verificationRuns=" + confirmations : "")
                         + (adaptive == null ? "" : adaptive.summary()), adaptive);
             }
@@ -188,12 +222,26 @@ final class MCTSExecutor {
         if (decision == NextAction.PRIORITY) {
             java.util.Set<String> seen = new java.util.HashSet<>();
             moves.removeIf(move -> !seen.add(move.key));
+            if (plan == null || plan.resources) {
+                ManaDevelopment.entryChoices(initial, actor, moves, () -> expired()
+                        || System.nanoTime() - start > budget / 6);
+            }
         }
         if (moves.size() >= 12 && available > budget) {
             // Leave time for combat and later priority windows.
             ceiling = Math.max(ceiling, Math.min(available / 2, budget * 2));
             budget = ceiling;
             extended = true;
+        }
+        if (plan != null && complexityReserve > 0) {
+            long base = TimeUnit.SECONDS.toNanos(plan.seconds);
+            extra = extraAllowance(moves.size(), initial.getBattlefield().getAllPermanents().size(),
+                    initial.getStack().size(), base, complexityReserve);
+            if (extra > 0) {
+                ordinaryLimit = Math.max(budget, ceiling);
+                budget = ceiling = ordinaryLimit + extra;
+                extended = true;
+            }
         }
         if (log != null) {
             candidates = new ArrayList<>(moves);
@@ -249,12 +297,7 @@ final class MCTSExecutor {
                     }
                 }
             }
-            review = new MaterialReview(this, initial, actor, start, budget / 3);
-            try {
-                moves.removeIf(move -> review.hold((PriorityNextAction) move));
-            } finally {
-                review = null;
-            }
+            reviewPriority(initial, moves, start, budget / 3);
         }
         if (moves.size() <= 1) {
             return moves.isEmpty() ? null : moves.get(0);
@@ -302,6 +345,23 @@ final class MCTSExecutor {
             return moves.get(0);
         }
         adaptive = new AdaptiveSearch(moves);
+        if (decision == NextAction.PRIORITY && (plan == null || plan.resources)) {
+            development = new ManaDevelopment(initial, player);
+        }
+        // An irreversible choice among targets needs independent comparisons.
+        // Spend the extra samples on breadth before extending the horizon.
+        int attemptLimit = iterations;
+        if (decision == NextAction.PRIORITY && moves.stream()
+                .flatMap(m -> AiAnalysis.targets(((PriorityNextAction) m).ability()).stream())
+                .distinct().limit(2).count() == 2) {
+            adaptive.prioritizeTargets();
+            attemptLimit = Math.max(iterations, Math.min(3 * moves.size(), 2 * iterations));
+            if (available > budget) {
+                ceiling = Math.max(ceiling, Math.min(available / 2, budget + budget / 2));
+                budget = ceiling;
+                extended = true;
+            }
+        }
         // Retain a reserve for contested positions, including responses on
         // the opponent's turn. Forced decisions never draw on it.
         if (ceiling > budget && (combat != null || moves.size() > 3
@@ -310,18 +370,42 @@ final class MCTSExecutor {
             budget = ceiling;
             extended = true;
         }
+        if (extra > 0) {
+            attemptLimit = Math.max(attemptLimit, Math.max(iterations * 2, moves.size() * 3 + 6));
+        }
         int attempts = 0;
-        while (attempts < iterations && !expired()) {
+        long surveyLimit = budget - budget / 3;
+        boolean reserveComparisons = moves.size() > 4;
+        while (attempts < attemptLimit && !expired()) {
             long roundStart = System.nanoTime();
-            turnLimit = adaptive.depth(plan == null ? 1 : plan.turns, budget - (roundStart - start));
+            boolean focus = reserveComparisons && attempts > 0
+                    && (roundStart - start >= surveyLimit || attempts >= attemptLimit - 6);
+            List<MCTSNodeNextAction> round = focus ? adaptive.confirmations() : adaptive.round();
+            if (focus && round.size() == 1) {
+                reserveComparisons = false;
+                focus = false;
+                round = adaptive.round();
+            }
+            if (focus) {
+                focusedRounds++;
+            }
+            int maximum = plan == null ? 1 : plan.turns;
+            if (extra > 0 && maximum == 3) {
+                maximum++;
+            }
+            turnLimit = focus ? 1 : adaptive.depth(maximum, budget - (roundStart - start));
             quick = attempts == 0;
             Game world = quick ? initial : sample(live);
             long seed = java.util.concurrent.ThreadLocalRandom.current().nextLong();
             double baseline = Double.NaN;
             int completed = 0;
-            List<MCTSNodeNextAction> round = adaptive.round();
             for (MCTSNodeNextAction move : round) {
-                if (expired() || attempts >= iterations) {
+                if (!focus && reserveComparisons && completed > 0
+                        && (System.nanoTime() - start >= surveyLimit || attempts >= attemptLimit - 6)
+                        && adaptive.confirmations().size() > 1) {
+                    break;
+                }
+                if (expired() || attempts >= attemptLimit) {
                     break;
                 }
                 attempts++;
@@ -344,7 +428,7 @@ final class MCTSExecutor {
                     adaptive.record(move, value, baseline, turnLimit);
                     if (terminal && decision == NextAction.PRIORITY && baseline < 1
                             && live.getOpponents(actor, true).size() == 1
-                            && confirmations < 6 && attempts + 4 <= iterations && !expired()) {
+                            && confirmations < 6 && attempts + 4 <= attemptLimit && !expired()) {
                         int before = confirmations;
                         boolean won = verifyFinish(live, move);
                         attempts += 2 * (confirmations - before);
@@ -416,6 +500,10 @@ final class MCTSExecutor {
     private MCTSNodeNextAction choose(List<MCTSNodeNextAction> moves, CombatProbe combat, Game game) {
         MCTSNodeNextAction best = adaptive.reference();
         if (root.child(best.key).visits() == 0) {
+            if (best.isPass()) {
+                note(game, best, "deadline before first comparison");
+                return best;
+            }
             return combat == null || game instanceof AiAnalysis ? null : best;
         }
         double lead = 0;
@@ -424,7 +512,8 @@ final class MCTSExecutor {
                 continue;
             }
             AdaptiveSearch.Evidence e = adaptive.stats(move);
-            if (e.count == 0 || e.mean <= 0) {
+            boolean developing = productive.contains(move.key) && !riskyDevelopment.contains(move.key);
+            if (e.count == 0 || e.mean < 0 || e.mean == 0 && !developing) {
                 continue;
             }
             if (uncertain.contains(move.key) && (!e.convincing() || e.mean < 0.04)) {
@@ -433,15 +522,16 @@ final class MCTSExecutor {
             }
             boolean demonstrated = immediate.containsKey(move.key) || continuations.containsKey(move.key)
                     || root.child(move.key).mean() == 1 && e.count >= 3;
-            boolean risky = costly(move) || move instanceof PriorityNextAction
+            boolean risky = costly(move) || riskyDevelopment.contains(move.key) || move instanceof PriorityNextAction
                     && ((PriorityNextAction) move).usesRivalPermanent(actor, game);
             boolean land = move instanceof PriorityNextAction
                     && ((PriorityNextAction) move).ability() instanceof mage.abilities.PlayLandAbility;
-            if (!land && e.count < (risky ? 3 : 2)) {
+            boolean verified = !risky && lowRisk.contains(move.key) && e.mean > 0;
+            if (!verified && (risky || !land) && (e.count < (risky ? 3 : 2) || adaptive.needsConfirmation(move))) {
                 note(game, move, "too few paired samples");
                 continue;
             }
-            if (!land && !demonstrated && move instanceof PriorityNextAction && !e.supportsSpending()) {
+            if (!verified && !land && !demonstrated && move instanceof PriorityNextAction && !e.supportsSpending()) {
                 note(game, move, "gain within sampling uncertainty");
                 continue;
             }
@@ -450,7 +540,7 @@ final class MCTSExecutor {
                 note(game, move, "insufficient paired evidence");
                 continue;
             }
-            double score = e.mean - (demonstrated ? 0 : e.margin() * 0.5);
+            double score = e.lead(demonstrated || verified, developing && !risky);
             if (score > lead) {
                 lead = score;
                 best = move;
@@ -513,6 +603,27 @@ final class MCTSExecutor {
         if (!move.apply(current, sim)) {
             return Double.NaN;
         }
+        double coverage = decision == NextAction.PRIORITY && !move.isPass()
+                ? lostCoverage(live, sim, actor) : 0;
+        boolean land = move instanceof PriorityNextAction
+                && ((PriorityNextAction) move).ability() instanceof mage.abilities.PlayLandAbility;
+        double progress = 0;
+        double response = 0;
+        if (development != null && !move.isPass()) {
+            if (land) {
+                progress = development.progress(sim);
+                if (current.getLife() < live.getPlayer(actor).getLife()
+                        || current.getHand().size() + 1 < live.getPlayer(actor).getHand().size()
+                        || sim.getBattlefield().getAllActivePermanents(actor).size()
+                        <= live.getBattlefield().getAllActivePermanents(actor).size()) {
+                    riskyDevelopment.add(move.key);
+                } else if (progress > 0) {
+                    productive.add(move.key);
+                }
+            } else {
+                response = development.responseCost(sim);
+            }
+        }
         boolean paidLife = costly(move) && current.getLife() < live.getPlayer(actor).getLife();
         if (paidLife && current.getLife() <= 0) {
             return Double.NaN;
@@ -536,7 +647,13 @@ final class MCTSExecutor {
         } else if (reward > 0 && reward < 1) {
             // Give a small preference to a verified gain now over relying
             // on a future opportunity to make the same play.
-            reward = Math.min(0.99, reward + Math.min(0.02, 0.005 * immediate.getOrDefault(move.key, 0.0)));
+            // Use the first, pass-only rollout to credit resolved ramp and
+            // fixing without attributing later unrelated land drops to it.
+            if (development != null && quick && !land && !move.isPass()) {
+                progress = development.progress(sim);
+            }
+            reward = Math.max(0.001, Math.min(0.99, reward - coverage + progress - response
+                    + Math.min(0.02, 0.005 * immediate.getOrDefault(move.key, 0.0))));
         }
         if (plan != null) {
             horizons.merge(move.key, furthest, Math::max);
@@ -565,7 +682,19 @@ final class MCTSExecutor {
                 && (payment.mean() == 1 || payment.mean() - pass.mean() >= 0.01);
     }
 
-    private Game sample(Game live) {
+    void reviewPriority(Game initial, List<MCTSNodeNextAction> moves, long start, long allowance) {
+        review = new MaterialReview(this, initial, actor, start, allowance);
+        try {
+            // Check cost-free material and high X before the review clock expires.
+            moves.sort(java.util.Comparator.comparingInt(m -> VariablePlays.order((PriorityNextAction) m)));
+            moves.removeIf(move -> review.hold((PriorityNextAction) move));
+            review.removeDominated(moves);
+        } finally {
+            review = null;
+        }
+    }
+
+    Game sample(Game live) {
         Game sim = live.createSimulationForAI();
         sim.setGameOptions(live.getOptions().copy());
         sim.getOptions().stopOnTurn = null;
@@ -623,7 +752,7 @@ final class MCTSExecutor {
             return false;
         }
         List<MCTSNodeNextAction> moves = MCTSNextActionFactory.choices(decision, player, sim);
-        if (decision == NextAction.PRIORITY && moves.size() > 1 && sim.getStack().isEmpty()) {
+        if (decision == NextAction.PRIORITY && moves.size() > 1) {
             review = new MaterialReview(this, sim, player.getId(), start, budget);
             try {
                 moves.removeIf(option -> review.unsafeTarget((PriorityNextAction) option));
@@ -747,6 +876,91 @@ final class MCTSExecutor {
                 + Math.max(0, life - 20) * 0.25;
     }
 
+    // Estimate continuing benefits from live abilities, not printed card text.
+    // Count a role once even when several abilities provide the same reward.
+    static double recurring(Permanent source, Game game, int creatures) {
+        boolean team = false, income = false, drain = false;
+        for (mage.abilities.Ability ability : source.getAbilities(game)) {
+            if (ability instanceof mage.abilities.keyword.LifelinkAbility) {
+                drain = true;
+            }
+            if (!(ability instanceof mage.abilities.TriggeredAbility
+                    || ability instanceof mage.abilities.ActivatedAbility)
+                    || ability instanceof mage.abilities.SpellAbility
+                    || ability instanceof mage.abilities.common.EntersBattlefieldTriggeredAbility
+                    || ability.getCosts().stream().anyMatch(mage.abilities.costs.common.SacrificeSourceCost.class::isInstance)) {
+                continue;
+            }
+            for (mage.abilities.effects.Effect effect : ability.getEffects()) {
+                team |= effect instanceof mage.abilities.effects.common.continuous.BoostControlledEffect
+                        && effect.getOutcome().isGood();
+                income |= effect instanceof mage.abilities.effects.common.DrawCardSourceControllerEffect
+                        || effect instanceof mage.abilities.effects.common.CreateTokenEffect;
+            }
+        }
+        int allies = Math.max(0, creatures - (source.isCreature(game) ? 1 : 0));
+        return (team ? 0.85 * Math.min(4, allies) : 0)
+                + (income ? 0.85 : 0)
+                + (drain ? 0.55 * Math.min(3, Math.max(0, source.getPower().getValue())) : 0);
+    }
+
+    // Evaluate the cost of paying with a blocker before a rollout can untap
+    // it. Losing the last legal defender against an evasive threat matters most.
+    static double lostCoverage(Game before, Game paid, UUID actor) {
+        if (!actor.equals(before.getActivePlayerId())) {
+            switch (before.getTurnStepType()) {
+                case UPKEEP: case DRAW: case PRECOMBAT_MAIN: case BEGIN_COMBAT: case DECLARE_ATTACKERS:
+                    break;
+                default:
+                    return 0;
+            }
+        }
+        java.util.Collection<Permanent> defenders = before.getBattlefield().getAllActivePermanents(actor);
+        boolean tapped = false;
+        for (Permanent old : defenders) {
+            if (!old.isTapped() && old.isCreature(before)) {
+                Permanent now = paid.getPermanent(old.getId());
+                if (now != null && now.isTapped()) {
+                    tapped = true;
+                    break;
+                }
+            }
+        }
+        if (!tapped) {
+            return 0;
+        }
+        double cost = 0;
+        for (UUID opponent : before.getOpponents(actor, true)) {
+            for (Permanent threat : before.getBattlefield().getAllActivePermanents(opponent)) {
+                if (!threat.isCreature(before) || paid.getPermanent(threat.getId()) == null) {
+                    continue;
+                }
+                if (!actor.equals(before.getActivePlayerId())) {
+                    boolean declared = before.getTurnStepType() == mage.constants.PhaseStep.DECLARE_ATTACKERS;
+                    if (declared ? !before.getCombat().getAttackers().contains(threat.getId())
+                            : !threat.canAttack(actor, before)) {
+                        continue;
+                    }
+                }
+                boolean covered = false, retained = false;
+                for (Permanent blocker : defenders) {
+                    if (blocker.isCreature(before) && blocker.canBlock(threat.getId(), before)) {
+                        covered = true;
+                        Permanent next = paid.getPermanent(blocker.getId());
+                        if (next != null && next.canBlock(threat.getId(), paid)) {
+                            retained = true;
+                            break;
+                        }
+                    }
+                }
+                if (covered && !retained) {
+                    cost = Math.max(cost, 0.018 * Math.min(4, Math.max(1, threat.getPower().getValue())));
+                }
+            }
+        }
+        return cost;
+    }
+
     static double position(Player player, Game game) {
         // Credit delayed cards only up to the available hand space.
         long due = game.getState().getDelayed().stream()
@@ -761,7 +975,10 @@ final class MCTSExecutor {
         // Extra life matters most near lethal. A large cushion must not buy
         // the search permission to trade away an entire board for a few life.
         double score = lifeValue(player.getLife()) + 0.85 * cards + premium * Math.min(3, cards);
-        for (Permanent permanent : game.getBattlefield().getAllActivePermanents(player.getId())) {
+        java.util.Collection<Permanent> board = game.getBattlefield().getAllActivePermanents(player.getId());
+        int creatures = (int) board.stream().filter(p -> p.isCreature(game)).count();
+        for (Permanent permanent : board) {
+            score += recurring(permanent, game, creatures);
             if (permanent.isCreature(game)) {
                 score += 1 + 0.6 * Math.max(0, permanent.getPower().getValue())
                         + 0.4 * Math.max(0, permanent.getToughness().getValue())

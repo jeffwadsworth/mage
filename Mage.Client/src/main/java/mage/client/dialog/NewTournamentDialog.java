@@ -10,6 +10,7 @@ import java.util.List;
 import java.util.stream.Collectors;
 import javax.swing.*;
 import mage.cards.decks.Deck;
+import mage.cards.decks.DeckCardLists;
 import mage.cards.decks.DeckFileFilter;
 import mage.cards.decks.importer.DeckImporter;
 import mage.cards.repository.ExpansionInfo;
@@ -46,6 +47,7 @@ public class NewTournamentDialog extends MageDialog {
     private static final String CUBE_FROM_DECK_NAME = "Cube From Deck";
 
     // temp settings on loading players list
+    private final javax.swing.JComboBox<PlayerType> firstSeat = new javax.swing.JComboBox<>();
     private final List<PlayerType> prefPlayerTypes = new ArrayList<>();
     private final List<Integer> prefPlayerSkills = new ArrayList<>();
 
@@ -69,6 +71,20 @@ public class NewTournamentDialog extends MageDialog {
 
     public NewTournamentDialog() {
         initComponents();
+        ((javax.swing.GroupLayout) getContentPane().getLayout()).replace(lblPlayer1, firstSeat);
+        firstSeat.setToolTipText("Player 1. Choose a computer to host and spectate an AI-only tournament.");
+        firstSeat.addActionListener(e -> {
+            boolean host = firstSeat.getSelectedItem() != null && firstSeat.getSelectedItem() != PlayerType.HUMAN;
+            player1Panel.showLevel(host);
+            player1Panel.setPlayerName(host ? mage.client.table.TablePlayerPanel.extractAiPlayerNumberFromLabel("Player 1")
+                    : SessionHandler.getUserName());
+            if (host) {
+                cbAllowSpectators.setSelected(true);
+                chkRated.setSelected(false);
+            }
+            cbAllowSpectators.setEnabled(!host);
+            chkRated.setEnabled(!host);
+        });
         this.customOptions = new CustomOptionsDialog(CustomOptionsDialog.SaveLoadKeys.TOURNEY, btnCustomOptions);
         MageFrame.getDesktop().add(customOptions, customOptions.isModal() ? JLayeredPane.MODAL_LAYER : JLayeredPane.PALETTE_LAYER);
         lastSessionId = "";
@@ -117,6 +133,9 @@ public class NewTournamentDialog extends MageDialog {
             this.setLocation(150, 100);
         }
 
+        firstSeat.setModel(new DefaultComboBoxModel<>(Arrays.stream(SessionHandler.getPlayerTypes())
+                .filter(PlayerType::isWorkablePlayer).toArray(PlayerType[]::new)));
+        firstSeat.setSelectedItem(PlayerType.HUMAN);
         onLoadSettings(0);
 
         this.setVisible(true);
@@ -676,6 +695,12 @@ public class NewTournamentDialog extends MageDialog {
         // get settings
         TournamentOptions tOptions = getTournamentOptions();
 
+        boolean host = firstSeat.getSelectedItem() != PlayerType.HUMAN;
+        if (host && tOptions.getPlayerTypes().stream().anyMatch(type -> !type.isAI() || !type.isWorkablePlayer())) {
+            JOptionPane.showMessageDialog(this, "Choose a playing AI for every seat, or select Human for Player 1.");
+            return;
+        }
+
         // CHECKS
         TournamentTypeView tournamentType = (TournamentTypeView) cbTournamentType.getSelectedItem();
         if (tournamentType.isRandom() || tournamentType.isRichMan() || tournamentType.isReshuffled()) {
@@ -729,6 +754,26 @@ public class NewTournamentDialog extends MageDialog {
             }
         }
 
+        // Import each seat separately before creating a server table. A stale
+        // override must never silently substitute another player's deck.
+        Map<TournamentPlayerPanel, DeckCardLists> decks = new HashMap<>();
+        for (TournamentPlayerPanel panel : players) {
+            if (panel.getPlayerType().getSelectedItem() == PlayerType.HUMAN) {
+                continue;
+            }
+            String file = panel.getDeckFile();
+            if (tournamentType.isLimited() || file.isEmpty()) {
+                file = player1Panel.getDeckFile();
+            }
+            DeckCardLists deck = DeckImporter.importDeckFromFile(file, true);
+            if (!tournamentType.isLimited() && (deck == null || deck.getCards().isEmpty())) {
+                JOptionPane.showMessageDialog(this, "Cannot load deck for Player " + (players.indexOf(panel) + 2)
+                        + " from " + file, "Tournament decks", JOptionPane.ERROR_MESSAGE);
+                return;
+            }
+            decks.put(panel, deck);
+        }
+
         // save last settings
         onSaveSettings(0, tOptions);
 
@@ -739,17 +784,35 @@ public class NewTournamentDialog extends MageDialog {
             return;
         }
 
+        if (host && !SessionHandler.joinTournamentTable(roomId, table.getTableId(),
+                player1Panel.getPlayerName(), (PlayerType) firstSeat.getSelectedItem(), player1Panel.getSkillLevel(),
+                DeckImporter.importDeckFromFile(player1Panel.getDeckFile(), true), tOptions.getPassword())) {
+            SessionHandler.removeTable(roomId, table.getTableId());
+            table = null;
+            return;
+        }
+
         // join AI
         for (TournamentPlayerPanel player : players) {
             if (player.getPlayerType().getSelectedItem() != PlayerType.HUMAN) {
-                // TODO: add support of multiple deck files per each computer player (can be implemented after combine table/tourney dialog in one)
-                if (!player.joinTournamentTable(roomId, table.getTableId(), DeckImporter.importDeckFromFile(this.player1Panel.getDeckFile(), true))) {
+                if (!player.joinTournamentTable(roomId, table.getTableId(), decks.get(player))) {
                     // error message must be send by sever
                     SessionHandler.removeTable(roomId, table.getTableId());
                     table = null;
                     return;
                 }
             }
+        }
+
+        if (host) {
+            if (SessionHandler.startTournament(roomId, table.getTableId())) {
+                doClose();
+            } else {
+                SessionHandler.removeTable(roomId, table.getTableId());
+                table = null;
+                JOptionPane.showMessageDialog(this, "Could not start the AI tournament.");
+            }
+            return;
         }
 
         // join itself
@@ -969,11 +1032,14 @@ public class NewTournamentDialog extends MageDialog {
             for (String playerSkillStr : playerData.split(NewTableDialog.PLAYER_DATA_DELIMETER_NEW)) {
                 prefPlayerSkills.add(Integer.parseInt(playerSkillStr));
             }
-            // player deck
-            // no deck files support here yet (single deck for all computers)
         }
 
         createPlayers(numPlayers - 1);
+        if (loadPlayerSettings) {
+            for (int i = 0; i < players.size(); i++) {
+                players.get(i).setDeckFile(PreferencesDialog.getCachedValue("tournamentDeck" + versionStr + "." + i, ""));
+            }
+        }
 
         // packs
         preparePacksView(tournamentType);
@@ -1021,6 +1087,7 @@ public class NewTournamentDialog extends MageDialog {
         this.lblGameType.setVisible(!tournamentType.isLimited());
         this.cbGameType.setVisible(!tournamentType.isLimited());
         this.player1Panel.showDeckElements(!tournamentType.isLimited());
+        players.forEach(panel -> panel.showDeckSelector(!tournamentType.isLimited()));
 
         if (tournamentType.isLimited()) {
             if (tournamentType.isCubeBooster()) {
@@ -1239,9 +1306,9 @@ public class NewTournamentDialog extends MageDialog {
                 playerSkill = prefPlayerSkills.get(i);
             }
 
-            // find deck file
-            // no deck files support here yet (single deck for all computers)
             playerPanel.init(i + 2, playerType, playerSkill);
+            TournamentTypeView format = (TournamentTypeView) cbTournamentType.getSelectedItem();
+            playerPanel.showDeckSelector(format != null && !format.isLimited());
         }
 
         drawPlayers();
@@ -1315,7 +1382,7 @@ public class NewTournamentDialog extends MageDialog {
         TournamentOptions tOptions = new TournamentOptions(this.txtName.getText(), "", chkSingleMultiplayerGame.isSelected());
         tOptions.setTournamentType(tournamentType.getName());
         tOptions.setPassword(txtPassword.getText());
-        tOptions.getPlayerTypes().add(PlayerType.HUMAN);
+        tOptions.getPlayerTypes().add((PlayerType) firstSeat.getSelectedItem());
         tOptions.setWatchingAllowed(cbAllowSpectators.isSelected());
         tOptions.setQuitRatio((Integer) spnQuitRatio.getValue());
         tOptions.setMinimumRating((Integer) spnMinimumRating.getValue());
@@ -1575,8 +1642,9 @@ public class NewTournamentDialog extends MageDialog {
                 .map(panel -> String.valueOf(panel.getPlayerSkill()))
                 .collect(Collectors.joining(NewTableDialog.PLAYER_DATA_DELIMETER_NEW));
         PreferencesDialog.saveValue(PreferencesDialog.KEY_NEW_TOURNAMENT_PLAYER_SKILLS + versionStr, playerData);
-        // player deck
-        // no deck files support here yet (single deck for all computers)
+        for (int i = 0; i < players.size(); i++) {
+            PreferencesDialog.saveValue("tournamentDeck" + versionStr + "." + i, players.get(i).getDeckFile());
+        }
 
         customOptions.onSaveSettings(version, tOptions.getMatchOptions());
     }

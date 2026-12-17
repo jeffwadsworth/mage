@@ -1202,6 +1202,20 @@ public class SessionImpl implements Session {
     }
 
     @Override
+    public Map<UUID, String> tournamentReplays() {
+        try {
+            if (isConnected()) {
+                return server.tournamentReplays(sessionId);
+            }
+        } catch (MageException ex) {
+            handleMageException(ex);
+        } catch (Throwable t) {
+            handleThrowable(t);
+        }
+        return Collections.emptyMap();
+    }
+
+    @Override
     public boolean replayGame(UUID gameId) {
         try {
             if (isConnected()) {

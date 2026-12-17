@@ -39,6 +39,25 @@ final class MaterialReview {
     private UUID payoffSource;
     private boolean payoffTriggered;
     private Game combatPass;
+    private final VariablePlays variable = new VariablePlays();
+
+    void removeDominated(java.util.List<MCTSNodeNextAction> moves) {
+        moves.removeIf(move -> {
+            if (!variable.dominated(move)) {
+                return false;
+            }
+            search.note(initial, move, "stronger payment preserves follow-ups");
+            return true;
+        });
+    }
+
+    static boolean noExpenditure(ActivatedAbility ability) {
+        return !(ability instanceof SpellAbility || ability instanceof PlayLandAbility)
+                && ability.getManaCosts().isEmpty() && ability.getManaCostsToPay().isEmpty()
+                && ability.getCosts().stream().allMatch(cost ->
+                    cost instanceof mage.abilities.costs.common.PayLoyaltyCost
+                            && ((mage.abilities.costs.common.PayLoyaltyCost) cost).getAmount() >= 0);
+    }
     private boolean checkedCombat;
 
     Game toAttackers() {
@@ -65,7 +84,14 @@ final class MaterialReview {
     // Rollouts must not make attacking look bad by spending a removal
     // spell on their own unblocked creature. Use the same resolution check.
     boolean unsafeTarget(PriorityNextAction move) {
-        if (move.isPass() || !initial.getStack().isEmpty() || move.ability().isModal()) {
+        if (move.isPass() || move.ability() instanceof PlayLandAbility) {
+            return false;
+        }
+        PlayImpact impact = new PlayImpact(move.ability(), initial, actor);
+        if (impact.requiresProof()) {
+            return reason(move, false) != null;
+        }
+        if (!initial.getStack().isEmpty() || move.ability().isModal()) {
             return false;
         }
         Set<UUID> targets = AiAnalysis.targets(move.ability());
@@ -100,10 +126,8 @@ final class MaterialReview {
         boolean grant = effect instanceof GainAbilityTargetEffect || effect instanceof GainAbilitySourceEffect;
         boolean temporary = effect instanceof ContinuousEffect
                 && ((ContinuousEffect) effect).getDuration() == Duration.EndOfTurn;
-        if (target != null && !friendly && (effect instanceof BoostTargetEffect
-                || effect instanceof GainAbilityTargetEffect) && effect.getOutcome().isGood()) {
-            return "benefit to rival";
-        }
+        PlayImpact impact = new PlayImpact(ability, initial, actor);
+        boolean verify = impact.needsCheck();
         boolean responding = !initial.getStack().isEmpty();
         boolean shield = temporary && (effect.getOutcome() == mage.constants.Outcome.Regenerate
                 || effect.getOutcome() == mage.constants.Outcome.PreventDamage);
@@ -139,16 +163,17 @@ final class MaterialReview {
                 }
             }
         }
-        if (responding && !(temporary && grant) && !shield) {
+        if (!verify && responding && !(temporary && grant) && !shield) {
             return null;
         }
         // Resolve the existing stack first on a sibling copy. An unrelated
         // spell on the stack is not by itself a threat to the target.
-        throughDamage = damagePending && (shield || temporary && grant);
+        throughDamage = damagePending && (shield || temporary && grant || impact.temporaryPump);
         if (throughDamage && !checkedCombat) {
             checkedCombat = true;
             Game result = settle(null);
-            if (result != null && settled && result.getTotalErrorsCount() == initial.getTotalErrorsCount()) {
+            if (result != null && (settled || result.checkIfGameIsOver())
+                    && result.getTotalErrorsCount() == initial.getTotalErrorsCount()) {
                 combatPass = result;
             }
         }
@@ -156,14 +181,14 @@ final class MaterialReview {
             checkedPass = true;
             advanceToAttack = false;
             Game result = settle(null);
-            if (result != null && settled && !result.checkIfGameIsOver()
+            if (result != null && (settled || result.checkIfGameIsOver())
                     && result.getTotalErrorsCount() == initial.getTotalErrorsCount()) {
                 passed = result;
             }
         }
         Game baseline = throughDamage ? combatPass : responding ? passed : initial;
         if (baseline == null) {
-            return shield ? "unverified defensive effect" : null;
+            return verify ? "no reliable pass comparison" : shield ? "unverified defensive effect" : null;
         }
         boolean preview = root && move.alternate() && ability instanceof SpellAbility
                 && initial.getCard(ability.getSourceId()) != null && initial.getCard(ability.getSourceId()).isCreature(initial);
@@ -175,12 +200,18 @@ final class MaterialReview {
         }
         boolean sacrifice = ability.getCosts().stream().anyMatch(SacrificeCost.class::isInstance);
         boolean spell = ability instanceof SpellAbility;
-        if (!shield && !preview && !sacrifice && !friendly && !grant && (!spell || initial.getCard(ability.getSourceId()) == null
+        boolean free = root && !responding && targets.isEmpty() && noExpenditure(ability)
+                && initial.getPermanent(ability.getSourceId()) != null
+                && actor.equals(initial.getPermanent(ability.getSourceId()).getControllerId());
+        if (!verify && !free && !shield && !preview && !sacrifice && !friendly && !grant && (!spell || initial.getCard(ability.getSourceId()) == null
                 || initial.getCard(ability.getSourceId()).isPermanent(initial))) {
             return null;
         }
         Game after = root ? compareAnswers(move) : settle(move);
         if (after == null) {
+            if (impact.requiresProof()) {
+                return "unverified tactical payoff";
+            }
             if (shield) {
                 return "defensive effect could not be verified";
             }
@@ -193,8 +224,50 @@ final class MaterialReview {
         if (shield && !settled && !after.checkIfGameIsOver()) {
             return "defensive resolution incomplete";
         }
-        if (!settled || after.checkIfGameIsOver() || after.getTotalErrorsCount() != initial.getTotalErrorsCount()) {
+        if (after.checkIfGameIsOver()) {
+            return verify && after.getPlayer(actor).hasLost() ? "losing resolution" : null;
+        }
+        if (!settled || after.getTotalErrorsCount() != initial.getTotalErrorsCount()) {
+            if (impact.requiresProof()) {
+                return "incomplete tactical comparison";
+            }
             return null;
+        }
+
+        if (verify) {
+            boolean paidOff = impact.payoff(baseline, after, actor, ability.getSourceId());
+            if (impact.rivalBenefit && (!paidOff || advantage(after) <= advantage(baseline))) {
+                return "benefit to opponent without compensating gain";
+            }
+            if (!paidOff && impact.temporaryPump) {
+                // Hold instant-speed pumps until blocks are known, except when
+                // the play changes the attack or blocking options themselves.
+                for (UUID id : impact.recipients) {
+                    Permanent before = baseline.getPermanent(id);
+                    Permanent boosted = after.getPermanent(id);
+                    if (before == null || boosted == null || !actor.equals(boosted.getControllerId())) {
+                        continue;
+                    }
+                    if (changesBlocks(baseline, after, before, boosted)
+                            || actor.equals(initial.getActivePlayerId())
+                            && initial.getTurnStepType().isBefore(PhaseStep.DECLARE_ATTACKERS)
+                            && initial.getOpponents(actor, true).stream().anyMatch(opponent ->
+                            !before.canAttackInPrinciple(opponent, baseline) && boosted.canAttackInPrinciple(opponent, after))) {
+                        paidOff = true;
+                        break;
+                    }
+                }
+                if (!paidOff) {
+                    return throughDamage ? "same combat result as passing" : "wait for a useful combat window";
+                }
+            }
+            if (impact.checkEffect && !paidOff) {
+                return "no payoff over passing";
+            }
+            if (paidOff && throughDamage && impact.temporaryPump) {
+                search.gain(move, 1);
+                return null;
+            }
         }
 
         Game attackState = after;
@@ -312,10 +385,22 @@ final class MaterialReview {
                 .anyMatch(p -> after.getPermanent(p.getId()) == null);
         double net = advantage(after) - advantage(initial);
         if (root && spell && !ability.isModal() && !lost && !selfDamage && net <= 0
-                && targets.isEmpty() && !visibleChange(after, ability.getSourceId())) {
+                && targets.isEmpty() && !visibleChange(initial, after, ability.getSourceId())) {
             // Some engine effects return success even when the affected set
             // is empty. Require paired evidence for a less visible payoff.
             search.requireEvidence(move);
+        }
+        if (root && !lost && !selfDamage && !responding) {
+            if (free && net > 0 && after.getPlayer(actor).getLife() >= initial.getPlayer(actor).getLife()
+                    && after.getPlayer(actor).getHand().size() >= initial.getPlayer(actor).getHand().size()
+                    && after.getBattlefield().getAllActivePermanents(actor).size()
+                    > initial.getBattlefield().getAllActivePermanents(actor).size()) {
+                search.verifiedGain(move);
+            }
+            if (!expired() && !ability.getManaCostsToPay().getVariableCosts().isEmpty()
+                    && (friendly && now != null || target == null)) {
+                variable.observe(move, initial, after, now, actor);
+            }
         }
         if (root && net > 0 && !lost && !selfDamage) {
             search.gain(move, net);
@@ -367,7 +452,8 @@ final class MaterialReview {
                 if (attacking && other.canBlock(old.getId(), before) && !next.canBlock(now.getId(), after)) {
                     return true;
                 }
-                if (!attacking && !old.canBlock(other.getId(), before) && now.canBlock(next.getId(), after)) {
+                if (!attacking && before.getCombat().getAttackers().contains(other.getId())
+                        && !old.canBlock(other.getId(), before) && now.canBlock(next.getId(), after)) {
                     return true;
                 }
             }
@@ -433,11 +519,11 @@ final class MaterialReview {
         return after;
     }
 
-    private boolean visibleChange(Game after, UUID source) {
-        if (initial.getState().getDelayed().size() != after.getState().getDelayed().size()) {
+    private boolean visibleChange(Game base, Game after, UUID source) {
+        if (base.getState().getDelayed().size() != after.getState().getDelayed().size()) {
             return true;
         }
-        for (Player before : initial.getPlayers().values()) {
+        for (Player before : base.getPlayers().values()) {
             UUID id = before.getId();
             Player next = after.getPlayer(id);
             if (next == null || next.getLife() != before.getLife()
@@ -447,7 +533,7 @@ final class MaterialReview {
                             - (next.getGraveyard().contains(source) ? 1 : 0)) {
                 return true;
             }
-            java.util.Collection<Permanent> board = initial.getBattlefield().getAllActivePermanents(id);
+            java.util.Collection<Permanent> board = base.getBattlefield().getAllActivePermanents(id);
             if (board.size() != after.getBattlefield().getAllActivePermanents(id).size()) {
                 return true;
             }
@@ -457,7 +543,7 @@ final class MaterialReview {
                         || old.getPower().getValue() != now.getPower().getValue()
                         || old.getToughness().getValue() != now.getToughness().getValue()
                         || old.getDamage() != now.getDamage() || old.getAbilities().size() != now.getAbilities().size()
-                        || old.isTapped() != now.isTapped() && (!actor.equals(id) || !old.isLand(initial))) {
+                        || old.isTapped() != now.isTapped() && (!actor.equals(id) || !old.isLand(base))) {
                     return true;
                 }
             }

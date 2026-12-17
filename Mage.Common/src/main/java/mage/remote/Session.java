@@ -18,5 +18,7 @@ import mage.remote.interfaces.Testable;
  */
 public interface Session extends ClientData, Connect, GamePlay, GameTypes, ServerState, ChatSession, Feedback, PlayerActions, Replays, Testable {
 
+    java.util.Map<java.util.UUID, String> tournamentReplays();
+
     void appendJsonLog(ActionData actionData);
 }

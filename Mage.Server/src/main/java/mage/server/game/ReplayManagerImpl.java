@@ -20,34 +20,56 @@ public class ReplayManagerImpl implements ReplayManager {
 
     @Override
     public void replayGame(UUID gameId, UUID userId) {
-        ReplaySession replaySession = new ReplaySession(managerFactory, gameId, userId);
+        ReplaySession replaySession;
+        try {
+            replaySession = new ReplaySession(managerFactory, gameId, userId);
+        } catch (IllegalStateException missing) {
+            managerFactory.userManager().getUser(userId).ifPresent(user ->
+                    user.showUserMessage("Replay", "This recording is missing or cannot be opened."));
+            return;
+        }
         replaySessions.put(gameId.toString() + userId.toString(), replaySession);
         managerFactory.userManager().getUser(userId).ifPresent(user -> user.ccReplayGame(gameId));
     }
 
     @Override
     public void startReplay(UUID gameId, UUID userId) {
-        replaySessions.get(gameId.toString() + userId.toString()).replay();
+        ReplaySession session = replaySessions.get(gameId.toString() + userId.toString());
+        if (session != null) {
+            session.replay();
+        }
     }
 
     @Override
     public void stopReplay(UUID gameId, UUID userId) {
-        replaySessions.get(gameId.toString() + userId.toString()).stop();
+        ReplaySession session = replaySessions.get(gameId.toString() + userId.toString());
+        if (session != null) {
+            session.stop();
+        }
     }
 
     @Override
     public void nextPlay(UUID gameId, UUID userId) {
-        replaySessions.get(gameId.toString() + userId.toString()).next();
+        ReplaySession session = replaySessions.get(gameId.toString() + userId.toString());
+        if (session != null) {
+            session.next();
+        }
     }
 
     @Override
     public void previousPlay(UUID gameId, UUID userId) {
-        replaySessions.get(gameId.toString() + userId.toString()).previous();
+        ReplaySession session = replaySessions.get(gameId.toString() + userId.toString());
+        if (session != null) {
+            session.previous();
+        }
     }
 
     @Override
     public void skipForward(UUID gameId, UUID userId, int moves) {
-        replaySessions.get(gameId.toString() + userId.toString()).next(moves);
+        ReplaySession session = replaySessions.get(gameId.toString() + userId.toString());
+        if (session != null) {
+            session.next(moves);
+        }
     }
 
     @Override

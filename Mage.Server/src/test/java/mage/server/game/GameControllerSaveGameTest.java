@@ -24,6 +24,44 @@ import static org.assertj.core.api.Assertions.assertThat;
 public class GameControllerSaveGameTest {
 
     @Test
+    void replayStepsFromDisplayedFrameAndClampsAtStart() {
+        Game game = new TwoPlayerDuel(MultiplayerAttackOption.LEFT, RangeOfInfluence.ALL,
+                MulliganType.GAME_DEFAULT.getMulligan(0), 60, 20, 7);
+        game.setSaveGame(true);
+        game.saveState(false);
+        game.saveState(false);
+        GameReplay replay = new GameReplay(game);
+        replay.start();
+        GameStates frames = game.getGameStates();
+        assertThat(replay.next()).isSameAs(frames.get(0));
+        assertThat(replay.previous()).isSameAs(frames.get(0));
+        assertThat(replay.next()).isSameAs(frames.get(1));
+        assertThat(replay.previous()).isSameAs(frames.get(0));
+        assertThat(replay.next()).isSameAs(frames.get(1));
+        assertThat(replay.next()).isNull();
+        replay.start();
+        assertThat(replay.next()).isSameAs(frames.get(0));
+    }
+
+    @Test
+    void tournamentArchiveSurvivesSessionCleanup(@TempDir Path tempDir) throws IOException {
+        Game game = new TwoPlayerDuel(MultiplayerAttackOption.LEFT, RangeOfInfluence.ALL,
+                MulliganType.GAME_DEFAULT.getMulligan(0), 60, 20, 7);
+        game.setSaveGame(true);
+        game.saveState(false);
+        Path archive = tempDir.resolve("tournaments");
+        assertThat(GameReplay.tournamentReplays(archive)).isEmpty();
+        assertThat(GameReplay.archive(game, archive, "Bot Cup")).isTrue();
+        Files.createFile(archive.resolve("partial.game"));
+        Files.createFile(archive.resolve("incomplete.tmp"));
+        assertThat(GameReplay.tournamentReplays(archive)).containsOnlyKeys(game.getId());
+        assertThat(GameReplay.tournamentReplays(archive).get(game.getId())).startsWith("Bot Cup");
+        Game restored = GameReplay.loadGame(archive.resolve(game.getId() + ".game"));
+        assertThat(restored.getId()).isEqualTo(game.getId());
+        assertThat(restored.getGameStates().getSize()).isEqualTo(1);
+    }
+
+    @Test
     void test_SaveGame_WritesCompleteArchive(@TempDir Path tempDir) throws IOException, ClassNotFoundException {
         Game game = new TwoPlayerDuel(
                 MultiplayerAttackOption.LEFT,

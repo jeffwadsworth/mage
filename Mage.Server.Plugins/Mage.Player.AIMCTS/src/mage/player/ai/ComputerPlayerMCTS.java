@@ -15,6 +15,9 @@ public class ComputerPlayerMCTS extends ComputerPlayer {
     private transient int budgetTurn = -1;
     private transient long remaining;
     private transient boolean reserveUsed;
+    private transient long lateReserve;
+    private transient long complexityReserve;
+    private transient int reserveStep;
     private transient int lastStep = -1;
     private transient int actionsThisStep;
     private transient int intentTurn;
@@ -32,6 +35,16 @@ public class ComputerPlayerMCTS extends ComputerPlayer {
     }
 
     transient ResolutionChoices resolution;
+
+    @Override
+    public java.util.List<mage.MageObject> getAvailableManaProducers(Game game) {
+        return PriorityNextAction.reserveTap(super.getAvailableManaProducers(game), playerId);
+    }
+
+    @Override
+    public java.util.List<mage.game.permanent.Permanent> getAvailableManaProducersWithCost(Game game) {
+        return PriorityNextAction.reserveTap(super.getAvailableManaProducersWithCost(game), playerId);
+    }
 
     @Override
     public boolean chooseUse(mage.constants.Outcome outcome, String message, String second,
@@ -76,13 +89,35 @@ public class ComputerPlayerMCTS extends ComputerPlayer {
                 budgetTurn = game.getTurnNum();
                 remaining = java.util.concurrent.TimeUnit.SECONDS.toNanos(strategy.seconds);
                 reserveUsed = false;
+                lateReserve = remaining / 3;
+                // A separate per-turn pool, unlocked only by branches the engine actually generates.
+                complexityReserve = 2 * remaining;
+                reserveStep = -1;
             }
             // One bounded extension per player-turn, including long response chains.
             long base = java.util.concurrent.TimeUnit.SECONDS.toNanos(strategy.seconds);
             if (!reserveUsed && (remaining < base / 4
                     || game.getBattlefield().getAllActivePermanents(playerId).size() >= 10)) {
-                remaining += base / 2;
+                remaining += base / 2 - lateReserve;
                 reserveUsed = true;
+            }
+            // Protect part of the existing extension from long chains in one step.
+            // A later window can still compare actions after the main pool runs out.
+            int step = game.getState().getStepNum();
+            // Several priority decisions can share a step. Fund small slices
+            // independently, with smaller draws before combat. Unused time
+            // carries forward, and simulation overruns still count as debt.
+            boolean late = !game.getTurnStepType().isBefore(mage.constants.PhaseStep.DECLARE_BLOCKERS);
+            if (remaining <= 0) {
+                long release = reserveSlice(base, lateReserve, late, reserveStep == step);
+                remaining += release;
+                lateReserve -= release;
+                reserveStep = step;
+                if (remaining <= 0 && late && complexityReserve > 0) {
+                    long borrow = Math.min(complexityReserve, base / 24);
+                    complexityReserve -= borrow;
+                    remaining += borrow;
+                }
             }
             if (remaining <= 0) {
                 if (DecisionLog.enabled(game)) {
@@ -95,11 +130,17 @@ public class ComputerPlayerMCTS extends ComputerPlayer {
             boolean early = game.getTurnStepType() == mage.constants.PhaseStep.UPKEEP
                     || game.getTurnStepType() == mage.constants.PhaseStep.DRAW;
             int share = action != NextAction.PRIORITY ? 2 : early ? 10 : game.getStack().isEmpty() ? 4 : 6;
-            long slice = Math.min(remaining, Math.max(50_000_000L, remaining / share));
+            long slice = reserveStep == step ? remaining
+                    : Math.min(remaining, Math.max(50_000_000L, remaining / share));
+            MCTSExecutor search = new MCTSExecutor(playerId, skill, strategy, slice)
+                    .withReserve(remaining).withComplexityReserve(complexityReserve);
             try {
-                return new MCTSExecutor(playerId, skill, strategy, slice).withReserve(remaining).search(game, action, intent);
+                return search.search(game, action, intent);
             } finally {
-                remaining -= System.nanoTime() - start;
+                long elapsed = System.nanoTime() - start;
+                long extra = search.extraUsed(elapsed);
+                complexityReserve -= extra;
+                remaining -= elapsed - extra;
             }
         } catch (RuntimeException ex) {
             if (isTestMode() && isFastFailInTestMode()) {
@@ -108,6 +149,11 @@ public class ComputerPlayerMCTS extends ComputerPlayer {
             logger.warn("MCTS could not search " + action + " for " + getName(), ex);
             return null;
         }
+    }
+
+    static long reserveSlice(long base, long pool, boolean late, boolean repeat) {
+        long slice = base / (late ? 18 : 36);
+        return Math.min(pool, repeat ? slice / 2 : slice);
     }
 
     private boolean executeMove(Game game, MCTSNodeNextAction move, String fallback) {

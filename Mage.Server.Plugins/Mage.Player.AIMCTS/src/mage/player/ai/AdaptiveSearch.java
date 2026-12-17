@@ -28,6 +28,15 @@ final class AdaptiveSearch {
             return Math.max(0.025 / Math.sqrt(Math.max(1, count)), error());
         }
 
+        // A productive land drop can win a statistical tie. Do not extend
+        // that preference to spending a card, paying life or an observed loss.
+        double lead(boolean demonstrated, boolean development) {
+            if (development && count >= 2 && mean >= 0) {
+                return mean + 0.001;
+            }
+            return mean - (demonstrated ? 0 : margin() * 0.5);
+        }
+
         boolean supportsSpending() {
             return count >= 2 && mean > margin();
         }
@@ -40,6 +49,7 @@ final class AdaptiveSearch {
     private final Map<String, Evidence> evidence = new HashMap<>();
     private final MCTSNodeNextAction reference;
     private final List<MCTSNodeNextAction> active;
+    private boolean competingTargets;
     private int rounds;
     private int deepest;
     private int pairs;
@@ -49,6 +59,16 @@ final class AdaptiveSearch {
     AdaptiveSearch(List<MCTSNodeNextAction> legal) {
         active = new ArrayList<>(legal);
         reference = legal.get(0);
+    }
+
+    void prioritizeTargets() {
+        competingTargets = true;
+    }
+
+    boolean needsConfirmation(MCTSNodeNextAction move) {
+        return competingTargets && move instanceof PriorityNextAction
+                && !AiAnalysis.targets(((PriorityNextAction) move).ability()).isEmpty()
+                && stats(move).count < 3;
     }
 
     MCTSNodeNextAction reference() {
@@ -80,14 +100,50 @@ final class AdaptiveSearch {
             }
         }
         // Confirm the front-runners before deepening a wide opening round.
-        if (rounds == 1 && active.size() > 10) {
+        if (rounds == 1 && (active.size() > 10 || competingTargets)) {
             target = 1;
         }
         long perTurn = Math.max(1, lastDuration / lastDepth);
         return Math.max(1, (int) Math.min(target, remaining / perTurn));
     }
 
+    // Revisit the strongest under-sampled choices even when the survey
+    // timed out before reaching the last action. Always re-sample pass.
+    List<MCTSNodeNextAction> confirmations() {
+        List<MCTSNodeNextAction> result = new ArrayList<>();
+        result.add(reference);
+        active.stream().skip(1).filter(move -> {
+            Evidence e = stats(move);
+            return e.count > 0 && e.count < 3 && e.mean > 0;
+        }).sorted((a, b) -> Double.compare(stats(b).mean, stats(a).mean))
+                .limit(2).forEach(result::add);
+        return result;
+    }
+
     List<MCTSNodeNextAction> round() {
+        // Keep pass in every paired comparison. After surveying the field,
+        // confirm two plausible leaders before another full-width round.
+        if (active.size() > 4 && rounds % 3 != 0) {
+            List<MCTSNodeNextAction> leaders = confirmations();
+            if (leaders.size() > 1) {
+                return leaders;
+            }
+            if (active.stream().skip(1).anyMatch(move -> stats(move).count == 0)) {
+                return new ArrayList<>(active);
+            }
+            List<MCTSNodeNextAction> focus = new ArrayList<>();
+            focus.add(reference);
+            for (int i = 1; i < active.size() && focus.size() < 3; i++) {
+                MCTSNodeNextAction move = active.get(i);
+                Evidence e = stats(move);
+                if (e.count < 3 && e.mean + e.margin() >= 0) {
+                    focus.add(move);
+                }
+            }
+            if (focus.size() > 1) {
+                return focus;
+            }
+        }
         return new ArrayList<>(active);
     }
 
@@ -98,8 +154,18 @@ final class AdaptiveSearch {
         if (active.size() <= 2) {
             return;
         }
-        active.subList(1, active.size()).sort((a, b) -> Double.compare(stats(b).mean, stats(a).mean));
-        if (rounds < 2) {
+        active.subList(1, active.size()).sort((a, b) -> {
+            Evidence left = stats(a), right = stats(b);
+            // Finish interrupted surveys before resampling the same prefix.
+            if ((left.count == 0) != (right.count == 0)) {
+                return left.count == 0 ? -1 : 1;
+            }
+            return Double.compare(right.mean, left.mean);
+        });
+        if (rounds < (competingTargets ? 3 : 2)) {
+            return;
+        }
+        if (stats(active.get(1)).count == 0) {
             return;
         }
         Evidence best = stats(active.get(1));

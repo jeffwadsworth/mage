@@ -264,6 +264,18 @@ public final class GamePanel extends javax.swing.JPanel {
         JPanel pnlCommandsSkipAndStack = new JPanel(new BorderLayout());
         pnlCommandsSkipAndStack.setOpaque(false);
         pnlCommandsSkipAndStack.add(pnlShortCuts, BorderLayout.NORTH);
+        pnlReplay.setVisible(false);
+        btnPreviousPlay.setText("Back");
+        btnPlay.setText("Play");
+        btnNextPlay.setText("Next");
+        btnSkipForward.setText("+10");
+        btnStopReplay.setText("Stop");
+        pnlReplay.add(btnPreviousPlay);
+        pnlReplay.add(btnPlay);
+        pnlReplay.add(btnNextPlay);
+        pnlReplay.add(btnSkipForward);
+        pnlReplay.add(btnStopReplay);
+        pnlCommandsRoot.add(pnlReplay, BorderLayout.NORTH);
         pnlCommandsSkipAndStack.add(stackObjects, BorderLayout.CENTER);
         // ... split: feedback + hand <|> skip + stack
         splitHandAndStack.setLeftComponent(pnlCommandsFeedbackAndHand);
@@ -391,6 +403,13 @@ public final class GamePanel extends javax.swing.JPanel {
     }
 
     public void cleanUp() {
+        if (pnlReplay.isVisible()) {
+            pauseReplay();
+            pnlReplay.setVisible(false);
+            if (SessionHandler.getSession() != null) {
+                SessionHandler.stopReplay(gameId);
+            }
+        }
         Animation.cancelRunningAnimations(gameId);
         MageFrame.removeGame(gameId);
 
@@ -906,7 +925,10 @@ public final class GamePanel extends javax.swing.JPanel {
         }
     }
 
-    public synchronized void replayGame(UUID gameId) {
+    public synchronized void replayGame(UUID gameId, GamePane gamePane) {
+        this.gamePane = gamePane;
+        this.chosenHandKey = "";
+        this.pnlShortCuts.setVisible(false);
         this.currentTableId = null;
         this.parentTableId = null;
         this.gameId = gameId;
@@ -1227,7 +1249,7 @@ public final class GamePanel extends javax.swing.JPanel {
         if (!menuNameSet) {
             StringBuilder sb = new StringBuilder();
             if (playerId == null) {
-                sb.append("Watching: ");
+                sb.append(pnlReplay.isVisible() ? "Replaying: " : "Watching: ");
             } else {
                 sb.append("Playing: ");
             }
@@ -2098,7 +2120,13 @@ public final class GamePanel extends javax.swing.JPanel {
     }
 
     public void endMessage(int messageId, GameView gameView, Map<String, Serializable> options, String message) {
-        updateGame(messageId, gameView, false, options, null);
+        if (pnlReplay.isVisible()) {
+            pauseReplay();
+            pnlReplay.setVisible(false);
+        }
+        if (gameView != null) {
+            updateGame(messageId, gameView, false, options, null);
+        }
         hideAll();
         DialogManager.getManager(gameId).fadeOut();
 
@@ -2976,10 +3004,16 @@ public final class GamePanel extends javax.swing.JPanel {
         MageFrame.getInstance().showUserRequestDialog(message);
     }//GEN-LAST:event_btnStopWatchingActionPerformed
 
-    private void btnStopReplayActionPerformed(java.awt.event.ActionEvent evt) {//GEN-FIRST:event_btnStopReplayActionPerformed
-        if (replayTask != null && !replayTask.isDone()) {
+    private void pauseReplay() {
+        if (replayTask != null) {
             replayTask.cancel(true);
-        } else {
+        }
+        btnPlay.setText("Play");
+    }
+
+    private void btnStopReplayActionPerformed(java.awt.event.ActionEvent evt) {//GEN-FIRST:event_btnStopReplayActionPerformed
+        pauseReplay();
+        {
             UserRequestMessage message = new UserRequestMessage("Stop replay", "Are you sure you want to stop replay?");
             message.setButton1("No", null);
             message.setButton2("Yes", PlayerAction.CLIENT_REPLAY_ACTION);
@@ -2989,21 +3023,27 @@ public final class GamePanel extends javax.swing.JPanel {
     }//GEN-LAST:event_btnStopReplayActionPerformed
 
     private void btnNextPlayActionPerformed(java.awt.event.ActionEvent evt) {//GEN-FIRST:event_btnNextPlayActionPerformed
+        pauseReplay();
         SessionHandler.nextPlay(gameId);
     }//GEN-LAST:event_btnNextPlayActionPerformed
 
     private void btnPreviousPlayActionPerformed(java.awt.event.ActionEvent evt) {//GEN-FIRST:event_btnPreviousPlayActionPerformed
+        pauseReplay();
         SessionHandler.previousPlay(gameId);
     }//GEN-LAST:event_btnPreviousPlayActionPerformed
 
     private void btnPlayActionPerformed(java.awt.event.ActionEvent evt) {//GEN-FIRST:event_btnPlayActionPerformed
         if (replayTask == null || replayTask.isDone()) {
             replayTask = new ReplayTask(gameId);
+            btnPlay.setText("Pause");
             replayTask.execute();
+        } else {
+            pauseReplay();
         }
     }//GEN-LAST:event_btnPlayActionPerformed
 
     private void btnSkipForwardActionPerformed(java.awt.event.ActionEvent evt) {//GEN-FIRST:event_btnSkipForwardActionPerformed
+        pauseReplay();
         SessionHandler.skipForward(gameId, 10);
     }//GEN-LAST:event_btnSkipForwardActionPerformed
 

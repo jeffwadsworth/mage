@@ -31,6 +31,8 @@ import mage.view.ChatMessage;
 import org.apache.log4j.Logger;
 
 import java.util.*;
+import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.BooleanSupplier;
 import java.util.Map.Entry;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ScheduledExecutorService;
@@ -695,6 +697,11 @@ public class TableController {
             gameOptions.perPlayerEmblemCards = match.getOptions().getPerPlayerEmblemCards();
             gameOptions.globalEmblemCards = match.getOptions().getGlobalEmblemCards();
             match.getGame().setGameOptions(gameOptions);
+            // Only auto-record spectator-enabled events with no human entrants.
+            if (table.isTournamentSubTable() && table.getTournament().getOptions().isWatchingAllowed()
+                    && table.getTournament().getOptions().getPlayerTypes().stream().allMatch(type -> type.isAI())) {
+                match.getGame().setSaveGame(true);
+            }
             managerFactory.gameManager().createGameSession(match.getGame(), userPlayerMap, table.getId(), choosingPlayerId, gameOptions);
             String creator = null;
             StringBuilder opponent = new StringBuilder();
@@ -765,6 +772,10 @@ public class TableController {
                         user.ccTournamentStarted(table.getId(), tournament.getId(), entry.getValue());
                     });
                 }
+                if (userPlayerMap.isEmpty()) {
+                    managerFactory.userManager().getUser(userId).ifPresent(owner ->
+                            owner.ccShowTournament(table.getId(), tournament.getId()));
+                }
                 ServerMessagesUtil.instance.incTournamentsStarted();
             }
         } catch (Exception ex) {
@@ -827,6 +838,37 @@ public class TableController {
      * @return true if table can be closed
      */
     public boolean endGameAndStartNextGame() {
+        return transition.finish(this::finishGame);
+    }
+
+    // Sideboarding needs the controller monitor, so keep this lock separate.
+    private final MatchTransition transition = new MatchTransition();
+
+    static final class MatchTransition {
+        private final ReentrantLock lock = new ReentrantLock();
+
+        boolean finish(BooleanSupplier finishGame) {
+            lock.lock();
+            try {
+                return finishGame.getAsBoolean();
+            } finally {
+                lock.unlock();
+            }
+        }
+
+        boolean isHealthy(BooleanSupplier checkPlayers) {
+            if (!lock.tryLock()) {
+                return true;
+            }
+            try {
+                return checkPlayers.getAsBoolean();
+            } finally {
+                lock.unlock();
+            }
+        }
+    }
+
+    private boolean finishGame() {
         // get player that chooses who goes first
         Game game = match.getGame();
         if (game == null) {
@@ -835,9 +877,13 @@ public class TableController {
         ThreadUtils.setGameThreadStatus(game.getId(), ThreadUtils.THREAD_GAME_STATUS_AFTER_GAME);
         UUID choosingPlayerId = match.getChooser();
         match.endGame();
-        if (managerFactory.configSettings().isSaveGameActivated() && !game.isSimulation()) {
-            if (managerFactory.gameManager().saveGame(game.getId())) {
-                match.setReplayAvailable(true);
+        if (game.isSaveGame() && !game.isSimulation()) {
+            try {
+                if (managerFactory.gameManager().saveGame(game.getId())) {
+                    match.setReplayAvailable(true);
+                }
+            } catch (RuntimeException ex) {
+                logger.error("Could not save replay for game " + game.getId(), ex);
             }
         }
         managerFactory.gameManager().removeGame(game.getId());
@@ -1054,6 +1100,10 @@ public class TableController {
     }
 
     public boolean isMatchTableStillValid() {
+        return transition.isHealthy(this::checkMatchPlayers);
+    }
+
+    private boolean checkMatchPlayers() {
         // removes active match only, not tourney
         if (table.isTournament()) {
             return true;

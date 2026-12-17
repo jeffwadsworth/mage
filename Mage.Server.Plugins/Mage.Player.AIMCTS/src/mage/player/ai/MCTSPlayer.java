@@ -41,6 +41,16 @@ public class MCTSPlayer extends ComputerPlayer {
     transient ResolutionChoices resolution;
 
     @Override
+    public java.util.List<mage.MageObject> getAvailableManaProducers(Game game) {
+        return PriorityNextAction.reserveTap(super.getAvailableManaProducers(game), playerId);
+    }
+
+    @Override
+    public java.util.List<mage.game.permanent.Permanent> getAvailableManaProducersWithCost(Game game) {
+        return PriorityNextAction.reserveTap(super.getAvailableManaProducersWithCost(game), playerId);
+    }
+
+    @Override
     public boolean chooseUse(mage.constants.Outcome outcome, String message, String second,
                              String yes, String no, Ability ability, Game game) {
         Boolean value = resolution == null || outcome == mage.constants.Outcome.AIDontUseIt ? null
@@ -130,7 +140,14 @@ public class MCTSPlayer extends ComputerPlayer {
     }
 
     protected void simulateVariableCosts(Ability ability, List<Ability> result, Game game) {
-        int mana = getManaAvailable(game).stream().mapToInt(Mana::count).max().orElse(0);
+        Game paymentGame = game;
+        if (ability.hasTapCost() && game.getPermanent(ability.getSourceId()) != null) {
+            // Ask the normal mana solver with the tap already reserved. Do not
+            // mutate the live source or assume it produces exactly one mana.
+            paymentGame = game.createSimulationForAI();
+            paymentGame.getPermanent(ability.getSourceId()).setTapped(true);
+        }
+        int mana = getManaAvailable(paymentGame).stream().mapToInt(Mana::count).max().orElse(0);
         for (ManaCost cost : ability.getManaCostsToPay()) {
             if (!(cost instanceof VariableManaCost) || cost.isPaid()) {
                 continue;

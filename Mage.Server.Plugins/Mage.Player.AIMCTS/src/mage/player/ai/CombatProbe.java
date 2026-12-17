@@ -32,9 +32,35 @@ final class CombatProbe {
     private double baseline = Double.NaN;
     private boolean finished;
 
-    // Only short-circuit an actual game win with no blocking choice. A
+    MCTSNodeNextAction findFinish(List<MCTSNodeNextAction> moves) {
+        MCTSNodeNextAction sampled = sampledFinish(moves);
+        return sampled != null ? sampled : openLethal(moves);
+    }
+
+    // When enumeration hits the cap, test the generator's first candidate
+    // against separated replies. This is a sample, not an exhaustive proof.
+    private MCTSNodeNextAction sampledFinish(List<MCTSNodeNextAction> moves) {
+        if (moves.size() < MCTSNextActionFactory.MAX_ACTIONS) {
+            return null;
+        }
+        MCTSNodeNextAction candidate = moves.get(0);
+        if (play(candidate, 0, -1) != 1 || expired() || blockCount < 1) {
+            return null;
+        }
+        int replies = blockCount;
+        int samples = Math.min(5, replies);
+        for (int i = 1; i < samples; i++) {
+            int index = i * (replies - 1) / (samples - 1);
+            if (play(candidate, index, -1) != 1 || expired() || blockCount != replies) {
+                return null;
+            }
+        }
+        return candidate;
+    }
+
+    // For smaller lists require a win with no blocking choice. A
     // truncated enumeration or an optimistic score cannot certify lethal.
-    MCTSNodeNextAction openLethal(List<MCTSNodeNextAction> moves) {
+    private MCTSNodeNextAction openLethal(List<MCTSNodeNextAction> moves) {
         UUID defender = initial.getOpponents(actor, true).iterator().next();
         int life = initial.getPlayer(defender).getLife();
         List<MCTSNodeNextAction> order = new ArrayList<>(moves);
@@ -85,6 +111,7 @@ final class CombatProbe {
                 }
             }
         }
+        finished = scores.size() == moves.size();
         prioritize(moves);
     }
 
@@ -108,7 +135,9 @@ final class CombatProbe {
         if (tactical == 0 || tactical == 1) {
             return tactical;
         }
-        return 0.55 * value + 0.45 * tactical;
+        // Give a complete comparison more weight than a noisy rollout.
+        double weight = finished ? 0.8 : 0.45;
+        return (1 - weight) * value + weight * tactical;
     }
 
 

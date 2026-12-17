@@ -115,6 +115,9 @@ final class ExhibitionReplay {
 
     private static void checkPosition(ExhibitionPosition position) throws IOException {
         require(position.sides.length == 2 && !position.stack.contains(null));
+        // Older recordings kept an attack arrow after its endpoint disappeared.
+        position.links.removeIf(link -> link.kind == ExhibitionPosition.Kind.ATTACK
+                && link.from != null && link.to == null);
         checkLinks(position.links);
         for (ExhibitionPosition.Side side : position.sides) {
             require(side.id != null && side.name != null && side.faceDown != null);

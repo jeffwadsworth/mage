@@ -201,13 +201,13 @@ final class MCTSExecutor {
         }
     }
 
-    private MCTSNodeNextAction openLethal(Game game, List<MCTSNodeNextAction> attacks) {
+    private MCTSNodeNextAction findFinish(Game game, List<MCTSNodeNextAction> attacks) {
         if (!game.getCombat().getGroups().isEmpty() || game.getOpponents(actor, true).size() != 1) {
             return null;
         }
         probe = new CombatProbe(this, actor, game, start, budget / 6);
         try {
-            return probe.openLethal(attacks);
+            return probe.findFinish(attacks);
         } finally {
             probe = null;
         }
@@ -287,11 +287,11 @@ final class MCTSExecutor {
                 } finally {
                     review = null;
                 }
-                if (combatState != null && openLethal(combatState, SelectAttackersNextAction.choices(
+                if (combatState != null && findFinish(combatState, SelectAttackersNextAction.choices(
                         (MCTSPlayer) combatState.getPlayer(actor), combatState)) != null) {
                     for (MCTSNodeNextAction option : moves) {
                         if (option.isPass()) {
-                            note(initial, option, "open lethal if priority passes");
+                            note(initial, option, "winning line if priority passes");
                             return option;
                         }
                     }
@@ -305,9 +305,9 @@ final class MCTSExecutor {
         CombatProbe combat = null;
         if (decision != NextAction.PRIORITY && live.getOpponents(actor, true).size() == 1) {
             if (decision == NextAction.SELECT_ATTACKERS) {
-                MCTSNodeNextAction lethal = openLethal(initial, moves);
+                MCTSNodeNextAction lethal = findFinish(initial, moves);
                 if (lethal != null) {
-                    note(initial, lethal, "open lethal verified through combat");
+                    note(initial, lethal, "winning line in combat simulations");
                     return lethal;
                 }
             }
@@ -687,6 +687,7 @@ final class MCTSExecutor {
         try {
             // Check cost-free material and high X before the review clock expires.
             moves.sort(java.util.Comparator.comparingInt(m -> VariablePlays.order((PriorityNextAction) m)));
+            SearchOrder.distinctFirst(moves, move -> ((PriorityNextAction) move).ability().getOriginalId());
             moves.removeIf(move -> review.hold((PriorityNextAction) move));
             review.removeDominated(moves);
         } finally {
@@ -771,7 +772,7 @@ final class MCTSExecutor {
                 && sim.getOpponents(actor, true).size() == 1) {
             probe = new CombatProbe(this, actor, sim, start, budget);
             try {
-                MCTSNodeNextAction win = probe.openLethal(moves);
+                MCTSNodeNextAction win = probe.findFinish(moves);
                 if (win != null) {
                     winningAttack = win.key;
                     return win.apply(player, sim);
@@ -980,7 +981,8 @@ final class MCTSExecutor {
         for (Permanent permanent : board) {
             score += recurring(permanent, game, creatures);
             if (permanent.isCreature(game)) {
-                score += 1 + 0.6 * Math.max(0, permanent.getPower().getValue())
+                // Retaining multiple options should outweigh a small, recoverable loss.
+                score += 1.85 + 0.6 * Math.max(0, permanent.getPower().getValue())
                         + 0.4 * Math.max(0, permanent.getToughness().getValue())
                         + 0.18 * Math.min(8, permanent.getManaValue());
             } else {

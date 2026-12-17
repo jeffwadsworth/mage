@@ -96,6 +96,7 @@ final class MadTurnSearch {
     private boolean checkDefense;
     private boolean preview;
     private boolean priorityPreview;
+    private boolean previewContinuation;
     private boolean counterattack;
     private boolean combatFinished;
 
@@ -228,14 +229,20 @@ final class MadTurnSearch {
             return; // No creature can make a declaration.
         }
         Decision root = new Decision(perspective, Boolean.TRUE.equals(attack), plays);
+        // A narrow choice between independent actions can afford one follow-up.
+        // A large family of variants instead needs breadth before replies.
+        int distinct = plays == null ? 0 : (int) plays.stream().map(Ability::getOriginalId).distinct().count();
+        boolean setup = plays != null && checkDefense && maxDepth >= 2
+                && distinct > 2 && distinct <= 6 && distinct == plays.size();
+        boolean manyVariants = distinct > 0 && plays.size() >= 2 * distinct;
         // Depth counts voluntary actions, never passes or phase changes.
         for (int depth = 0; depth <= maxDepth && !exhausted(); depth++) {
-            // On a crowded battlefield, finish a small but diverse set of
-            // lines before expanding the lists. Keep its result on timeout.
+            // Finish a bounded comparison before expanding the search on busy positions.
             iteration = depth;
-            preview = depth == 0 && crowded(game);
+            preview = depth == 0 && (crowded(game) || setup || manyVariants);
             // Compare immediate outcomes before spending the budget on replies.
             priorityPreview = preview && attack == null && checkDefense;
+            previewContinuation = priorityPreview && setup;
             deeper = preview;
             if (ranking != null) {
                 ranking.clear();
@@ -246,6 +253,10 @@ final class MadTurnSearch {
             }
             publish(result);
             completedDepth = true;
+            // Never overwrite a two-action preview with a shallower iteration.
+            if (previewContinuation) {
+                depth++;
+            }
             if (!deeper) {
                 break;
             }
@@ -256,6 +267,7 @@ final class MadTurnSearch {
         List<Ability> plays = ((SimulatedPlayer2) game.getPlayer(actor)).simulatePriority(game);
         plays.removeIf(a -> !(a instanceof ActivatedAbility) || a instanceof StaticAbility);
         ComputerPlayer6.optimize(game, plays);
+        SearchOrder.distinctFirst(plays, Ability::getOriginalId);
         UUID intended = ((ComputerPlayer) game.getPlayer(actor)).intendedCard();
         if (intended != null) {
             plays.sort(Comparator.comparingInt(a -> a instanceof PassAbility ? 0
@@ -494,13 +506,12 @@ final class MadTurnSearch {
             return value == null ? null : new Result(new PassAbility(), null, value);
         }
         String hint = preferred.get(position);
-        // Always establish the live pass baseline before publishing a play.
-        // A cached action may be obsolete or the search may time out.
-        if (hint != null) {
-            int first = root && decision.plays != null ? 1 : 0;
-            for (int i = first; i < moves.size(); i++) {
+        // Keep root priority ties in the original order. A shallow winner
+        // may tie a more flexible first action once continuations are explored.
+        if (hint != null && (!root || decision.plays == null)) {
+            for (int i = 0; i < moves.size(); i++) {
                 if (hint.equals(moves.get(i).key())) {
-                    moves.add(first, moves.remove(i));
+                    moves.add(0, moves.remove(i));
                     break;
                 }
             }
@@ -549,6 +560,11 @@ final class MadTurnSearch {
                 sim.getState().handleSimultaneousEvent(sim);
                 sim.applyEffects();
                 nextDepth = Math.max(0, depth - 1);
+                // A short first pass can compare setup moves before the full
+                // reply search. Limit the extension to narrow choice lists.
+                if (root && previewContinuation) {
+                    nextDepth = 1;
+                }
             }
             // A fail-low bound equal to the incumbent is insufficient to
             // replace it on a tie. Search one point below it at the root.

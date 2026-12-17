@@ -16,6 +16,7 @@ import mage.filter.predicate.mageobject.CardIdPredicate;
 import mage.game.Game;
 import mage.game.events.GameEvent;
 import mage.game.events.ZoneChangeEvent;
+import mage.game.permanent.Battlefield;
 import mage.game.permanent.Permanent;
 import mage.game.permanent.PermanentCard;
 import mage.game.stack.Spell;
@@ -26,7 +27,6 @@ import org.apache.log4j.Logger;
 
 import java.io.Serializable;
 import java.util.*;
-import java.util.Map.Entry;
 import java.util.stream.Collectors;
 
 /**
@@ -187,6 +187,11 @@ public class ContinuousEffects implements Serializable {
      * @return effects list ordered by timestamp
      */
     public synchronized List<ContinuousEffect> getLayeredEffects(Game game, String timestampGroupName) {
+        return getLayeredEffects(game, timestampGroupName, new LayerPass());
+    }
+
+    private List<ContinuousEffect> getLayeredEffects(Game game, String timestampGroupName,
+                                                     LayerPass started) {
         List<ContinuousEffect> layerEffects = new ArrayList<>();
         for (ContinuousEffect effect : layeredEffects) {
             switch (effect.getDuration()) {
@@ -212,7 +217,14 @@ public class ContinuousEffects implements Serializable {
             }
         }
 
-        updateTimestamps(timestampGroupName, layerEffects);
+        updateTimestamps(timestampGroupName, layerEffects, started);
+        // Refreshes may drop the ability that generated an earlier part.
+        // Keep these effects out of the next calculation's timestamp history.
+        for (ContinuousEffect effect : started.abilities.keySet()) {
+            if (!layerEffects.contains(effect)) {
+                layerEffects.add(effect);
+            }
+        }
         layerEffects.sort(Comparator.comparingLong(ContinuousEffect::getOrder));
         /* debug effects apply order:
         if (game.getStep() != null) System.out.println("layr - " + game.getTurnNum() + "." + game.getTurnStepType() + ": layers " + layerEffects.size()
@@ -236,14 +248,16 @@ public class ContinuousEffects implements Serializable {
      *
      * @param layerEffects
      */
-    private synchronized void updateTimestamps(String timestampGroupName, List<ContinuousEffect> layerEffects) {
+    private synchronized void updateTimestamps(String timestampGroupName, List<ContinuousEffect> layerEffects,
+                                               LayerPass started) {
         if (!lastEffectsListOnLayer.containsKey(timestampGroupName)) {
             lastEffectsListOnLayer.put(timestampGroupName, new ContinuousEffectsList<>());
         }
         ContinuousEffectsList<ContinuousEffect> prevs = lastEffectsListOnLayer.get(timestampGroupName);
         for (ContinuousEffect continuousEffect : layerEffects) {
-            // check if it's new, then set order
-            if (!prevs.contains(continuousEffect)) {
+            // A later refresh must not give an already visible effect a newer
+            // timestamp, even if its first applicable part is in layer 7.
+            if (started.seen.add(continuousEffect) && !prevs.contains(continuousEffect)) {
                 setOrder(continuousEffect);
             }
         }
@@ -252,7 +266,11 @@ public class ContinuousEffects implements Serializable {
     }
 
     public void setOrder(ContinuousEffect effect) {
-        effect.setOrder(order++);
+        effect.setOrder(nextOrder());
+    }
+
+    public synchronized long nextOrder() {
+        return order++;
     }
 
     private List<ContinuousEffect> filterLayeredEffects(List<ContinuousEffect> effects, Layer layer) {
@@ -970,24 +988,26 @@ public class ContinuousEffects implements Serializable {
     //20091005 - 613
     public synchronized void apply(Game game) {
         removeInactiveEffects(game);
-        List<ContinuousEffect> activeLayerEffects = getLayeredEffects(game); // main call
+        // CR 613.6 lasts only for this calculation, including any layer refreshes.
+        LayerPass started = new LayerPass();
+        List<ContinuousEffect> activeLayerEffects = getLayeredEffects(game, "main", started);
 
         List<ContinuousEffect> layer = filterLayeredEffects(activeLayerEffects, Layer.CopyEffects_1);
         for (ContinuousEffect effect : layer) {
-            Set<Ability> abilities = layeredEffects.getAbility(effect.getId());
+            Set<Ability> abilities = sources(effect, started);
             for (Ability ability : abilities) {
-                effect.apply(Layer.CopyEffects_1, SubLayer.CopyEffects_1a, ability, game);
+                applyPart(effect, Layer.CopyEffects_1, SubLayer.CopyEffects_1a, ability, game, started);
             }
         }
         for (ContinuousEffect effect : layer) {
-            Set<Ability> abilities = layeredEffects.getAbility(effect.getId());
+            Set<Ability> abilities = sources(effect, started);
             for (Ability ability : abilities) {
-                effect.apply(Layer.CopyEffects_1, SubLayer.FaceDownEffects_1b, ability, game);
+                applyPart(effect, Layer.CopyEffects_1, SubLayer.FaceDownEffects_1b, ability, game, started);
             }
         }
         //Reload layerEffect if copy effects were applied
         if (!layer.isEmpty()) {
-            activeLayerEffects = getLayeredEffects(game, "layer_1");
+            activeLayerEffects = getLayeredEffects(game, "layer_1", started);
         }
 
         layer = filterLayeredEffects(activeLayerEffects, Layer.ControlChangingEffects_2);
@@ -996,9 +1016,9 @@ public class ContinuousEffects implements Serializable {
         // e.g. Mind Control is controlled by Steal Enchantment
         while (true) {
             for (ContinuousEffect effect : layer) {
-                Set<Ability> abilities = layeredEffects.getAbility(effect.getId());
+                Set<Ability> abilities = sources(effect, started);
                 for (Ability ability : abilities) {
-                    effect.apply(Layer.ControlChangingEffects_2, SubLayer.NA, ability, game);
+                    applyPart(effect, Layer.ControlChangingEffects_2, SubLayer.NA, ability, game, started);
                 }
             }
             // if control over all permanent has not changed, we can no longer reapply control changing effects
@@ -1009,152 +1029,49 @@ public class ContinuousEffects implements Serializable {
             game.getBattlefield().resetPermanentsControl();
         }
 
-        applyLayer(activeLayerEffects, Layer.TextChangingEffects_3, game, "layer_3");
-        activeLayerEffects = getLayeredEffects(game, "layer_3");
-        applyLayer(activeLayerEffects, Layer.TypeChangingEffects_4, game, "layer_4");
-        activeLayerEffects = getLayeredEffects(game, "layer_4");
-        applyLayer(activeLayerEffects, Layer.ColorChangingEffects_5, game, "layer_5");
-        activeLayerEffects = getLayeredEffects(game, "layer_5");
+        applyLayer(activeLayerEffects, Layer.TextChangingEffects_3, game, started);
+        activeLayerEffects = getLayeredEffects(game, "layer_3", started);
+        applyLayer(activeLayerEffects, Layer.TypeChangingEffects_4, game, started);
+        activeLayerEffects = getLayeredEffects(game, "layer_4", started);
+        applyLayer(activeLayerEffects, Layer.ColorChangingEffects_5, game, started);
+        activeLayerEffects = getLayeredEffects(game, "layer_5", started);
 
-        Map<ContinuousEffect, List<Ability>> appliedEffectAbilities = new HashMap<>();
-        boolean done = false;
-        Map<ContinuousEffect, Set<UUID>> waitingEffects = new LinkedHashMap<>();
-        Set<UUID> appliedEffects = new HashSet<>();
         applyStatus.apply(Layer.AbilityAddingRemovingEffects_6, SubLayer.NA, null, game);
-        activeLayerEffects = getLayeredEffects(game, "layer_6");
-
-        while (!done) { // loop needed if a added effect adds again an effect (e.g. Level 5- of Joraga Treespeaker)
-            done = true;
+        activeLayerEffects = getLayeredEffects(game, "layer_6", started);
+        Set<UUID> applied = new HashSet<>();
+        Map<UUID, Set<UUID>> ignored = new HashMap<>();
+        while (true) {
+            // Applying one effect may add or remove another ability. Only effects
+            // that actually started in a previous layer survive that removal.
             layer = filterLayeredEffects(activeLayerEffects, Layer.AbilityAddingRemovingEffects_6);
-
-            // debug
-            /*
-            System.out.println(
-                    game.getTurn()
-                            + ", " + game.getPhase()
-                            + ": need to apply "
-                            + layer.stream()
-                            .map(Object::getClass)
-                            .map(Class::getName)
-                            .map(s -> s.replaceAll(".+\\.(.+)", "$1"))
-                            .collect(Collectors.joining(", "))
-            );
-             */
-            for (ContinuousEffect effect : layer) {
-                if (!activeLayerEffects.contains(effect) || appliedEffects.contains(effect.getId())) {
-                    continue;
-                } // Effect does still exist and was not applied yet
-                Set<UUID> dependentTo = effect.isDependentTo(layer);
-                if (!appliedEffects.containsAll(dependentTo)) {
-                    waitingEffects
-                            .entrySet()
-                            .stream()
-                            .filter(entry -> dependentTo.contains(entry.getKey().getId())
-                                    && entry.getValue().contains(effect.getId()))
-                            .forEach(entry -> {
-                                entry.getValue().remove(effect.getId());
-                                dependentTo.remove(entry.getKey().getId());
-                            });
-                    waitingEffects.entrySet().removeIf(x -> x.getValue() == null || x.getValue().isEmpty());
-                    if (!dependentTo.isEmpty() && !waitingEffects.containsKey(effect)) {
-                        // make sure circular dependencies weren't the only dependencies
-                        waitingEffects.put(effect, dependentTo);
-                        continue;
-                    }
-                }
-                List<Ability> appliedAbilities = appliedEffectAbilities.get(effect);
-                Set<Ability> abilities = layeredEffects.getAbility(effect.getId());
-                for (Ability ability : abilities) {
-                    if (appliedAbilities != null && appliedAbilities.contains(ability)) {
-                        continue;
-                    }
-                    if (appliedAbilities == null) {
-                        appliedAbilities = new ArrayList<>();
-                        appliedEffectAbilities.put(effect, appliedAbilities);
-                    }
-                    appliedAbilities.add(ability);
-                    effect.apply(Layer.AbilityAddingRemovingEffects_6, SubLayer.NA, ability, game);
-                    done = false;
-                    // list must be updated after each applied effect (eg. if "Turn to Frog" removes abilities)
-                    activeLayerEffects = getLayeredEffects(game, "apply");
-                }
-                appliedEffects.add(effect.getId());
-
-                if (waitingEffects.isEmpty()) {
-                    continue;
-                }
-                // check if waiting effects can be applied now
-                for (Iterator<Map.Entry<ContinuousEffect, Set<UUID>>> iterator = waitingEffects.entrySet().iterator(); iterator.hasNext(); ) {
-                    Map.Entry<ContinuousEffect, Set<UUID>> entry = iterator.next();
-                    if (!appliedEffects.containsAll(entry.getValue())) { // all dependent to effects are applied now so apply the effect itself
-                        continue;
-                    }
-                    appliedAbilities = appliedEffectAbilities.get(entry.getKey());
-                    abilities = layeredEffects.getAbility(entry.getKey().getId());
-                    for (Ability ability : abilities) {
-                        if (appliedAbilities != null && appliedAbilities.contains(ability)) {
-                            continue;
-                        }
-                        if (appliedAbilities == null) {
-                            appliedAbilities = new ArrayList<>();
-                            appliedEffectAbilities.put(entry.getKey(), appliedAbilities);
-                        }
-                        appliedAbilities.add(ability);
-                        entry.getKey().apply(Layer.AbilityAddingRemovingEffects_6, SubLayer.NA, ability, game);
-                        done = false;
-                        // list must be updated after each applied effect (eg. if "Turn to Frog" removes abilities)
-                        activeLayerEffects = getLayeredEffects(game, "apply");
-                    }
-                    appliedEffects.add(entry.getKey().getId());
-                    iterator.remove();
-                }
+            layer.removeIf(effect -> applied.contains(effect.getId()));
+            if (layer.isEmpty()) {
+                break;
             }
+            ContinuousEffect effect = nextEffect(layer, ignored, started, game);
+            applied.add(effect.getId());
+            for (Ability ability : sources(effect, started)) {
+                applyPart(effect, Layer.AbilityAddingRemovingEffects_6, SubLayer.NA, ability, game, started);
+            }
+            activeLayerEffects = getLayeredEffects(game, "apply", started);
         }
 
         layer = filterLayeredEffects(activeLayerEffects, Layer.PTChangingEffects_7);
-        for (ContinuousEffect effect : layer) {
-            Set<Ability> abilities = layeredEffects.getAbility(effect.getId());
-            for (Ability ability : abilities) {
-                if (abilityActive(ability, game)) {
-                    effect.apply(Layer.PTChangingEffects_7, SubLayer.CharacteristicDefining_7a, ability, game);
-                }
-            }
-        }
-        for (ContinuousEffect effect : layer) {
-            Set<Ability> abilities = layeredEffects.getAbility(effect.getId());
-            for (Ability ability : abilities) {
-                effect.apply(Layer.PTChangingEffects_7, SubLayer.SetPT_7b, ability, game);
-            }
-        }
-        for (ContinuousEffect effect : layer) {
-            Set<Ability> abilities = layeredEffects.getAbility(effect.getId());
-            for (Ability ability : abilities) {
-                effect.apply(Layer.PTChangingEffects_7, SubLayer.ModifyPT_7c, ability, game);
-            }
-        }
-
-        applyStatus.apply(Layer.PTChangingEffects_7, SubLayer.ModifyPT_7c, null, game);
-
-        applyStatus.apply(Layer.PTChangingEffects_7, SubLayer.Counters_7d, null, game);
-
-        for (ContinuousEffect effect : layer) {
-            Set<Ability> abilities = layeredEffects.getAbility(effect.getId());
-            for (Ability ability : abilities) {
-                effect.apply(Layer.PTChangingEffects_7, SubLayer.SwitchPT_e, ability, game);
-            }
+        for (SubLayer step : PT_STEPS) {
+            applyPT(layer, step, game, started);
         }
         layer = filterLayeredEffects(activeLayerEffects, Layer.PlayerEffects);
         for (ContinuousEffect effect : layer) {
-            Set<Ability> abilities = layeredEffects.getAbility(effect.getId());
+            Set<Ability> abilities = sources(effect, started);
             for (Ability ability : abilities) {
-                effect.apply(Layer.PlayerEffects, SubLayer.NA, ability, game);
+                applyPart(effect, Layer.PlayerEffects, SubLayer.NA, ability, game, started);
             }
         }
         layer = filterLayeredEffects(activeLayerEffects, Layer.RulesEffects);
         for (ContinuousEffect effect : layer) {
-            Set<Ability> abilities = layeredEffects.getAbility(effect.getId());
+            Set<Ability> abilities = sources(effect, started);
             for (Ability ability : abilities) {
-                effect.apply(Layer.RulesEffects, SubLayer.NA, ability, game);
+                applyPart(effect, Layer.RulesEffects, SubLayer.NA, ability, game, started);
             }
         }
     }
@@ -1164,65 +1081,179 @@ public class ContinuousEffects implements Serializable {
         return object != null && object.hasAbility(ability, game);
     }
 
-    private void applyLayer(List<ContinuousEffect> activeLayerEffects, Layer currentLayer, Game game, String timestampGroupName) {
-        List<ContinuousEffect> layer = filterLayeredEffects(activeLayerEffects, currentLayer);
-        // layer is a list of all effects at the current layer
-        if (!layer.isEmpty()) {
-            int numberOfEffects = layer.size();
-            // appliedEffects holds the list of effects currently applied to the layer
-            Set<UUID> appliedEffects = new HashSet<>();
-            // waitingEffects holds the list of dependent effects and their independent counterparts
-            Map<ContinuousEffect, Set<UUID>> waitingEffects = new LinkedHashMap<>();
-            for (ContinuousEffect effect : layer) {
-                if (numberOfEffects > 1) {
-                    // If an effect is dependent to not applied effects yet of this layer, so wait to apply this effect
-                    // check to see if any effect is dependent to other cards indirectly due to the independent card being dependent, etc.
-                    Set<UUID> dependentTo = effect.isDependentTo(layer);
-                    if (!appliedEffects.containsAll(dependentTo)) {
-                        waitingEffects.put(effect, dependentTo);
-                        continue;
-                    }
-                }
-                // apply the effect
-                applyContinuousEffect(effect, currentLayer, game);
-                // add it to the applied effects list
-                appliedEffects.add(effect.getId());
-                layer = getLayeredEffects(game, timestampGroupName);
+    private void applyLayer(List<ContinuousEffect> activeLayerEffects, Layer currentLayer, Game game,
+                            LayerPass started) {
+        List<ContinuousEffect> pending = filterLayeredEffects(activeLayerEffects, currentLayer);
+        Map<UUID, Set<UUID>> ignored = new HashMap<>();
+        while (!pending.isEmpty()) {
+            ContinuousEffect effect = nextEffect(pending, ignored, null, game);
+            pending.remove(effect);
+            applyContinuousEffect(effect, currentLayer, game, started);
+        }
+    }
 
-                // check waiting effects to see if it has anything to check
-                if (!waitingEffects.isEmpty()) {
-                    // check if waiting effects can be applied now
-                    for (Entry<ContinuousEffect, Set<UUID>> entry : waitingEffects.entrySet()) {
-                        // all dependent to effects are applied now so apply the effect itself
-                        if (appliedEffects.containsAll(entry.getValue())) {
-                            applyContinuousEffect(entry.getKey(), currentLayer, game);
-                            // add it to the applied effects list
-                            appliedEffects.add(entry.getKey().getId());
-                            layer = getLayeredEffects(game, timestampGroupName);
-                        }
-                    }
+    private static final class LayerPass {
+        final Set<ContinuousEffect> seen = new HashSet<>();
+        final Map<ContinuousEffect, Map<Ability, Battlefield.Selection>> selections = new HashMap<>();
+        final Map<ContinuousEffect, Set<Ability>> abilities = new LinkedHashMap<>();
+
+        boolean needsSelection(ContinuousEffect effect) {
+            if (effect.getLayer() == null || effect.getSublayer() == null) {
+                return true;
+            }
+            for (Layer part : Layer.values()) {
+                if (part != effect.getLayer() && effect.hasLayer(part)) {
+                    return true;
                 }
-                if (numberOfEffects != appliedEffects.size()) {
-                    for (Entry<ContinuousEffect, Set<UUID>> entry : waitingEffects.entrySet()) {
-                        // all dependent to effects are applied now so apply the effect itself
-                        if (appliedEffects.containsAll(entry.getValue())) {
-                            applyContinuousEffect(entry.getKey(), currentLayer, game);
-                            // add it to the applied effects list
-                            appliedEffects.add(entry.getKey().getId());
-                            layer = getLayeredEffects(game, timestampGroupName);
-                        }
-                    }
+            }
+            return false;
+        }
+
+        boolean contains(ContinuousEffect effect, Ability ability) {
+            Set<Ability> prior = abilities.get(effect);
+            return prior != null && prior.contains(ability);
+        }
+    }
+
+    // SwitchPT_e is the legacy name for today's 7d.
+    private static final SubLayer[] PT_STEPS = {
+            SubLayer.CharacteristicDefining_7a, SubLayer.SetPT_7b,
+            SubLayer.ModifyPT_7c, SubLayer.SwitchPT_e
+    };
+
+    private void applyPT(List<ContinuousEffect> layer, SubLayer step, Game game, LayerPass started) {
+        List<ContinuousEffect> pending = new ArrayList<>();
+        for (ContinuousEffect effect : layer) {
+            if (effect.hasSublayer(step)) {
+                pending.add(effect);
+            }
+        }
+        if (step == SubLayer.ModifyPT_7c) {
+            ApplyStatusEffect.addModifiers(pending, game);
+            pending.sort(Comparator.comparingLong(ContinuousEffect::getOrder));
+        }
+        Map<UUID, Set<UUID>> ignored = new HashMap<>();
+        while (!pending.isEmpty()) {
+            ContinuousEffect effect = nextEffect(pending, ignored, null, game);
+            pending.remove(effect);
+            if (effect instanceof ApplyStatusEffect.CounterModifier) {
+                effect.apply(game, null);
+                continue;
+            }
+            for (Ability ability : sources(effect, started)) {
+                if (step != SubLayer.CharacteristicDefining_7a || started.contains(effect, ability)
+                        || !(ability instanceof StaticAbility) || abilityActive(ability, game)) {
+                    applyPart(effect, Layer.PTChangingEffects_7, step, ability, game, started);
                 }
             }
         }
     }
 
-    private void applyContinuousEffect(ContinuousEffect effect, Layer currentLayer, Game game) {
-        Set<Ability> abilities = layeredEffects.getAbility(effect.getId());
-        for (Ability ability : abilities) {
-            //effect.apply(currentLayer, SubLayer.NA, ability, game);
-            if (isAbilityStillExists(game, ability, effect)) {
-                effect.apply(currentLayer, SubLayer.NA, ability, game);
+    // CR 613.8: pending is in timestamp order. Recompute after each application.
+    // Ignore just the edges inside a dependency loop, preserving outside dependencies.
+    private ContinuousEffect nextEffect(List<ContinuousEffect> pending, Map<UUID, Set<UUID>> ignored,
+                                        LayerPass abilityLayer, Game game) {
+        if (pending.size() == 1) {
+            return pending.get(0);
+        }
+        Map<UUID, Set<UUID>> graph = new HashMap<>();
+        for (ContinuousEffect effect : pending) {
+            Set<UUID> dependencies = effect.isDependentTo(pending);
+            if (abilityLayer != null) {
+                dependencies = new HashSet<>(dependencies);
+                for (Ability candidate : sources(effect, abilityLayer)) {
+                    if (!(candidate instanceof StaticAbility) || abilityLayer.contains(effect, candidate)) {
+                        continue;
+                    }
+                    for (ContinuousEffect other : pending) {
+                        if (other != effect && sources(other, abilityLayer).stream()
+                                .anyMatch(source -> other.removesAbility(source, candidate, game))) {
+                            dependencies.add(other.getId());
+                        }
+                    }
+                }
+            }
+            if (graph.isEmpty() && dependencies.isEmpty()) {
+                return effect;
+            }
+            if (ignored.containsKey(effect.getId())) {
+                dependencies = new HashSet<>(dependencies);
+                dependencies.removeAll(ignored.get(effect.getId()));
+            }
+            graph.put(effect.getId(), dependencies);
+        }
+        // Remember the entire loop so applying its first member does not
+        // turn the remaining members into an artificial dependency chain.
+        graph.forEach((id, edges) -> {
+            for (UUID other : edges) {
+                if (reaches(graph, other, id, new HashSet<>())) {
+                    ignored.computeIfAbsent(id, key -> new HashSet<>()).add(other);
+                }
+            }
+        });
+        for (ContinuousEffect effect : pending) {
+            UUID id = effect.getId();
+            if (graph.get(id).stream().noneMatch(other -> graph.containsKey(other)
+                    && !ignored.getOrDefault(id, Collections.emptySet()).contains(other))) {
+                return effect;
+            }
+        }
+        throw new IllegalStateException("No applicable effect in dependency graph");
+    }
+
+    private static boolean reaches(Map<UUID, Set<UUID>> graph, UUID from, UUID to, Set<UUID> seen) {
+        if (from.equals(to)) {
+            return true;
+        }
+        if (!seen.add(from)) {
+            return false;
+        }
+        for (UUID next : graph.getOrDefault(from, Collections.emptySet())) {
+            if (reaches(graph, next, to, seen)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private Set<Ability> sources(ContinuousEffect effect, LayerPass started) {
+        Set<Ability> live = layeredEffects.getAbility(effect.getId());
+        Set<Ability> prior = started.abilities.get(effect);
+        if (prior == null || live.containsAll(prior)) {
+            return live;
+        }
+        Set<Ability> result = new LinkedHashSet<>(prior);
+        result.addAll(live);
+        return result;
+    }
+
+    private void applyPart(ContinuousEffect effect, Layer layer, SubLayer subLayer, Ability ability,
+                           Game game, LayerPass started) {
+        boolean applied;
+        if (started.needsSelection(effect)) {
+            // Custom multipart effects often select the affected permanents
+            // again with the same source and filter in each part.
+            Map<Ability, Battlefield.Selection> selections = started.selections
+                    .computeIfAbsent(effect, key -> new HashMap<>());
+            Battlefield.Selection selection = selections.computeIfAbsent(ability, Battlefield.Selection::new);
+            applied = game.getBattlefield().withSelection(selection,
+                    () -> effect.apply(layer, subLayer, ability, game));
+            if (!applied && !started.contains(effect, ability)) {
+                selections.remove(ability);
+            }
+        } else {
+            applied = effect.apply(layer, subLayer, ability, game);
+        }
+        if (applied) {
+            started.abilities.computeIfAbsent(effect, key -> new LinkedHashSet<>()).add(ability);
+        }
+    }
+
+    private void applyContinuousEffect(ContinuousEffect effect, Layer currentLayer, Game game,
+                                       LayerPass started) {
+        for (Ability ability : sources(effect, started)) {
+            if (started.contains(effect, ability) || isAbilityStillExists(game, ability, effect)) {
+                applyPart(effect, currentLayer, SubLayer.NA, ability, game, started);
             }
         }
     }

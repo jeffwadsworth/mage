@@ -11,6 +11,7 @@ import java.io.Serializable;
 import java.util.*;
 import java.util.Map.Entry;
 import java.util.stream.Collectors;
+import java.util.function.BooleanSupplier;
 
 /**
  * @author BetaSteward_at_googlemail.com
@@ -19,6 +20,29 @@ public class Battlefield implements Serializable {
 
     private final Map<UUID, Permanent> field = new LinkedHashMap<>();
     private final Map<UUID, Permanent> permanentsEntering = new LinkedHashMap<>();
+
+    // CR 613.6: one selection per effect/source in a single layer calculation.
+    // Store object identities, not copies of their changing characteristics.
+    public static final class Selection {
+        private final Ability source;
+        private final Map<FilterPermanent, List<Permanent>> matches = new IdentityHashMap<>();
+
+        public Selection(Ability source) {
+            this.source = source;
+        }
+    }
+
+    private transient Selection selection;
+
+    public boolean withSelection(Selection current, BooleanSupplier part) {
+        Selection previous = selection;
+        selection = current;
+        try {
+            return part.getAsBoolean();
+        } finally {
+            selection = previous;
+        }
+    }
 
     public Battlefield() {
     }
@@ -256,6 +280,19 @@ public class Battlefield implements Serializable {
      * the specified player id and that match the supplied filter.
      */
     public List<Permanent> getActivePermanents(FilterPermanent filter, UUID sourcePlayerId, Ability source, Game game) {
+        if (selection != null && source != null && selection.source == source
+                && Objects.equals(source.getControllerId(), sourcePlayerId)) {
+            List<Permanent> matches = selection.matches.get(filter);
+            if (matches == null) {
+                matches = findActivePermanents(filter, sourcePlayerId, source, game);
+                selection.matches.put(filter, matches);
+            }
+            return matches.stream().filter(p -> field.get(p.getId()) == p).collect(Collectors.toList());
+        }
+        return findActivePermanents(filter, sourcePlayerId, source, game);
+    }
+
+    private List<Permanent> findActivePermanents(FilterPermanent filter, UUID sourcePlayerId, Ability source, Game game) {
         if (game.getRangeOfInfluence() == RangeOfInfluence.ALL) {
             return field.values()
                     .stream()

@@ -856,7 +856,9 @@ public abstract class CardImpl extends MageObjectImpl implements Card {
                     addingOneEvent.addAppliedEffects(addingAllEvent.getAppliedEffects());
                     addingOneEvent.setFlag(isEffectFlag);
                     if (!game.replaceEvent(addingOneEvent)) {
+                        // CR 613.7c: all counters of this kind share the latest timestamp.
                         getCounters(game).addCounter(eventCounter);
+                        getCounters(game).get(eventCounter.getName()).setTimestamp(game.getContinuousEffects().nextOrder());
                         GameEvent addedOneEvent = GameEvent.getEvent(GameEvent.EventType.COUNTER_ADDED, objectId, entry.getSource(), entry.getPlayerId(), entry.getCounterName(), 1);
                         addedOneEvent.setFlag(addingOneEvent.getFlag());
                         game.fireEvent(addedOneEvent);

@@ -1,6 +1,7 @@
 package org.mage.test.cards.continuous;
 
 import mage.ObjectColor;
+import mage.abilities.keyword.FlyingAbility;
 import mage.constants.CardType;
 import mage.constants.PhaseStep;
 import mage.constants.SubType;
@@ -53,35 +54,140 @@ public class LayerTests extends CardTestPlayerBase {
 
     }
 
-    /**
-     * Reported bug:
-     *      This came up in a recent EDH game and we had no idea how to progress.
-     *      Player A cast a Humility, then a March of the Machines, and finally a Mycosynth Lattice.
-     *      Does the game get stuck in an endless loop of each card gaining and losing its respective creature-ness and abilities?
-     *      Answer: No, they all die
-     */
     @Test
     public void testMycosynthLatticeAndMarchOfTheMachinesAndHumility() {
-        addCard(Zone.HAND, playerA, "Mycosynth Lattice"); // all permanents are artifacts
-        addCard(Zone.HAND, playerA, "March of the Machines"); // artifacts become creatures
-        addCard(Zone.HAND, playerA, "Humility"); // all creatures lose abilities and P/T is 1/1
+        checkMarchAndHumility(true);
+    }
 
-        addCard(Zone.BATTLEFIELD, playerA, "Swamp", 10);
-        addCard(Zone.BATTLEFIELD, playerA, "Plains", 10);
-        addCard(Zone.BATTLEFIELD, playerA, "Island", 10);
+    @Test
+    public void testHumilityAfterMarchOfTheMachines() {
+        checkMarchAndHumility(false);
+    }
 
-        castSpell(1, PhaseStep.PRECOMBAT_MAIN, playerA, "Humility", true);
-        castSpell(1, PhaseStep.PRECOMBAT_MAIN, playerA, "March of the Machines", true);
+    private void checkMarchAndHumility(boolean humilityFirst) {
+        String first = humilityFirst ? "Humility" : "March of the Machines";
+        String second = humilityFirst ? "March of the Machines" : "Humility";
+        addCard(Zone.HAND, playerA, first);
+        addCard(Zone.HAND, playerA, second);
+        addCard(Zone.HAND, playerA, "Mycosynth Lattice");
+        addCard(Zone.BATTLEFIELD, playerA, "Plains", 8);
+        addCard(Zone.BATTLEFIELD, playerA, "Island", 6);
+        addCard(Zone.BATTLEFIELD, playerB, "Ornithopter");
+
+        castSpell(1, PhaseStep.PRECOMBAT_MAIN, playerA, first, true);
+        castSpell(1, PhaseStep.PRECOMBAT_MAIN, playerA, second, true);
         castSpell(1, PhaseStep.PRECOMBAT_MAIN, playerA, "Mycosynth Lattice");
-
         setStopAt(1, PhaseStep.POSTCOMBAT_MAIN);
         execute();
 
-        // everything dies
-        assertPermanentCount(playerA, "Humility", 0);
-        assertPermanentCount(playerA, "March of the Machines", 0);
-        assertPermanentCount(playerA, "Mycosynth Lattice", 0);
-        assertPermanentCount(playerA, "Island", 0);
+        // Both effects continue after losing their abilities. March only sets
+        // the P/T of artifacts it animated, never an existing artifact creature.
+        int size = humilityFirst ? 4 : 1;
+        assertPowerToughness(playerA, "Humility", size, size);
+        assertPowerToughness(playerA, "March of the Machines", size, size);
+        int latticeSize = humilityFirst ? 6 : 1;
+        assertPowerToughness(playerA, "Mycosynth Lattice", latticeSize, latticeSize);
+        assertPowerToughness(playerB, "Ornithopter", 1, 1);
+        assertPermanentCount(playerA, "Island", humilityFirst ? 0 : 6);
+        assertPermanentCount(playerA, "Plains", humilityFirst ? 0 : 8);
+    }
+
+    @Test
+    public void testHumilityAfterOpalescence() {
+        checkOpalescenceAndHumility(false);
+    }
+
+    @Test
+    public void testHumilityBeforeOpalescence() {
+        checkOpalescenceAndHumility(true);
+    }
+
+    private void checkOpalescenceAndHumility(boolean humilityFirst) {
+        addCard(Zone.BATTLEFIELD, playerA, "Plains", 8);
+        addCard(Zone.HAND, playerA, "Opalescence");
+        addCard(Zone.HAND, playerA, "Humility");
+        addCard(Zone.BATTLEFIELD, playerB, "Serra Angel");
+        castSpell(1, PhaseStep.PRECOMBAT_MAIN, playerA, humilityFirst ? "Humility" : "Opalescence", true);
+        castSpell(1, PhaseStep.PRECOMBAT_MAIN, playerA, humilityFirst ? "Opalescence" : "Humility");
+        setStopAt(1, PhaseStep.POSTCOMBAT_MAIN);
+        execute();
+
+        int size = humilityFirst ? 4 : 1;
+        assertPowerToughness(playerA, "Humility", size, size);
+        assertPowerToughness(playerB, "Serra Angel", 1, 1);
+        assertAbility(playerB, "Serra Angel", FlyingAbility.getInstance(), false);
+        assertType("Opalescence", CardType.CREATURE, false);
+    }
+
+    @Test
+    public void testHumilityBetweenTwoOpalescences() {
+        // Both Opalescences animate each other. The later one cannot set its
+        // own P/T, so Humility wins for that one and the first one is 4/4.
+        addCard(Zone.BATTLEFIELD, playerA, "Opalescence");
+        addCard(Zone.HAND, playerA, "Humility");
+        addCard(Zone.BATTLEFIELD, playerA, "Plains", 4);
+        addCard(Zone.HAND, playerB, "Opalescence");
+        addCard(Zone.BATTLEFIELD, playerB, "Plains", 4);
+        castSpell(1, PhaseStep.PRECOMBAT_MAIN, playerA, "Humility", true);
+        castSpell(2, PhaseStep.PRECOMBAT_MAIN, playerB, "Opalescence");
+        setStopAt(2, PhaseStep.POSTCOMBAT_MAIN);
+        execute();
+
+        assertPowerToughness(playerA, "Opalescence", 4, 4);
+        assertPowerToughness(playerB, "Opalescence", 1, 1);
+        assertPowerToughness(playerA, "Humility", 4, 4);
+    }
+
+    @Test
+    public void testContinuationEndsWhenHumilityLeaves() {
+        addCard(Zone.BATTLEFIELD, playerA, "Plains", 6);
+        addCard(Zone.BATTLEFIELD, playerA, "Opalescence");
+        addCard(Zone.BATTLEFIELD, playerB, "Serra Angel");
+        addCard(Zone.HAND, playerA, "Humility");
+        addCard(Zone.HAND, playerA, "Disenchant");
+        castSpell(1, PhaseStep.PRECOMBAT_MAIN, playerA, "Humility", true);
+        checkPT("before removal", 1, PhaseStep.BEGIN_COMBAT, playerB, "Serra Angel", 1, 1);
+        castSpell(1, PhaseStep.POSTCOMBAT_MAIN, playerA, "Disenchant", "Humility");
+        setStopAt(1, PhaseStep.END_TURN);
+        execute();
+
+        assertGraveyardCount(playerA, "Humility", 1);
+        assertPowerToughness(playerB, "Serra Angel", 4, 4);
+        assertAbility(playerB, "Serra Angel", FlyingAbility.getInstance(), true);
+    }
+
+    @Test
+    public void testHumilityRemovedBeforeItStarts() {
+        // Both effects remove each other in layer 6. Dress Down is older,
+        // so Humility never starts, even though it also has a layer 7 part.
+        addCard(Zone.BATTLEFIELD, playerA, "Opalescence");
+        addCard(Zone.BATTLEFIELD, playerA, "Dress Down");
+        addCard(Zone.BATTLEFIELD, playerA, "Plains", 4);
+        addCard(Zone.BATTLEFIELD, playerB, "Serra Angel");
+        addCard(Zone.HAND, playerA, "Humility");
+        castSpell(1, PhaseStep.PRECOMBAT_MAIN, playerA, "Humility");
+        setStopAt(1, PhaseStep.POSTCOMBAT_MAIN);
+        execute();
+
+        assertPowerToughness(playerA, "Humility", 4, 4);
+        assertPowerToughness(playerA, "Dress Down", 2, 2);
+        assertPowerToughness(playerB, "Serra Angel", 4, 4);
+        assertAbility(playerB, "Serra Angel", FlyingAbility.getInstance(), false);
+    }
+
+    @Test
+    public void testRemovedAbilityCannotStartInLayerSeven() {
+        addCard(Zone.BATTLEFIELD, playerA, "Opalescence");
+        addCard(Zone.BATTLEFIELD, playerA, "Glorious Anthem");
+        addCard(Zone.HAND, playerA, "Humility");
+        addCard(Zone.BATTLEFIELD, playerA, "Plains", 4);
+        castSpell(1, PhaseStep.PRECOMBAT_MAIN, playerA, "Humility");
+        setStopAt(1, PhaseStep.POSTCOMBAT_MAIN);
+        execute();
+
+        // Anthem loses its ability before it would first apply in 7c.
+        assertPowerToughness(playerA, "Glorious Anthem", 1, 1);
+        assertPowerToughness(playerA, "Humility", 1, 1);
     }
 
     @Test

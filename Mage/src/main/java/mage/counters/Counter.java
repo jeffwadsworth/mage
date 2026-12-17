@@ -16,6 +16,15 @@ public class Counter implements Serializable, Copyable<Counter> {
 
     protected final String name;
     protected int count;
+    private long timestamp;
+
+    public long getTimestamp() {
+        return timestamp;
+    }
+
+    public void setTimestamp(long timestamp) {
+        this.timestamp = timestamp;
+    }
 
     /**
      * Creates a {@link Counter} with the provided {@code name} and a default
@@ -48,6 +57,7 @@ public class Counter implements Serializable, Copyable<Counter> {
     protected Counter(final Counter counter) {
         this.name = counter.name;
         this.count = counter.count;
+        this.timestamp = counter.timestamp;
     }
 
     /**

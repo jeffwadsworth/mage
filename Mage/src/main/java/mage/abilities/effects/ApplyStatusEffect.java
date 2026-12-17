@@ -5,14 +5,17 @@ import mage.abilities.keyword.MenaceAbility;
 import mage.constants.*;
 import mage.counters.AbilityCounter;
 import mage.counters.BoostCounter;
+import mage.counters.Counter;
 import mage.counters.CounterType;
 import mage.game.Game;
 import mage.game.permanent.Permanent;
 
+import java.util.List;
+
 /**
  * @author BetaSteward_at_googlemail.com
  * <p>
- * Applies boost from from boost counters and also adds abilities from ability counters and suspected mechanic
+ * Applies ability counters and suspected status, and creates ordered modifiers for layer 7c.
  */
 public class ApplyStatusEffect extends ContinuousEffectImpl {
 
@@ -43,37 +46,66 @@ public class ApplyStatusEffect extends ContinuousEffectImpl {
                 }
             }
         }
-        if (layer == Layer.PTChangingEffects_7 && sublayer == SubLayer.ModifyPT_7c) {
-            for (Permanent equipment : game.getBattlefield().getAllActivePermanents()) {
-                if (!equipment.hasSubtype(SubType.EQUIPMENT, game)) {
-                    continue;
-                }
-
-                int honeCounters = equipment.getCounters(game).getCount(CounterType.HONE);
-                if (honeCounters <= 0) {
-                    continue;
-                }
-
-                Permanent equippedCreature = game.getPermanent(equipment.getAttachedTo());
-                if (equippedCreature != null && equippedCreature.isCreature(game)) {
-                    equippedCreature.addPower(honeCounters);
-                }
-            }
-        }
-        if (layer == Layer.PTChangingEffects_7 && sublayer == SubLayer.Counters_7d) {
-            for (Permanent permanent : game.getBattlefield().getAllActivePermanents(CardType.CREATURE, game)) {
-                for (BoostCounter counter : permanent.getCounters(game).getBoostCounters()) {
-                    permanent.addPower(counter.getPower() * counter.getCount());
-                    permanent.addToughness(counter.getToughness() * counter.getCount());
-                }
-            }
-        }
         return true;
+    }
+
+    static void addModifiers(List<ContinuousEffect> pending, Game game) {
+        for (Permanent permanent : game.getBattlefield().getAllActivePermanents()) {
+            if (permanent.isCreature(game)) {
+                for (BoostCounter counter : permanent.getCounters(game).getBoostCounters()) {
+                    pending.add(new CounterModifier(permanent, counter,
+                            counter.getPower() * counter.getCount(), counter.getToughness() * counter.getCount()));
+                }
+            }
+            if (permanent.hasSubtype(SubType.EQUIPMENT, game)) {
+                Counter hone = permanent.getCounters(game).get(CounterType.HONE.getName());
+                if (hone != null && hone.getCount() > 0) {
+                    Permanent equipped = game.getPermanent(permanent.getAttachedTo());
+                    if (equipped != null && equipped.isCreature(game)) {
+                        pending.add(new CounterModifier(equipped, hone, hone.getCount(), 0));
+                    }
+                }
+            }
+        }
+    }
+
+    // Ephemeral 7c effect. It has a counter timestamp and no source ability.
+    static final class CounterModifier extends ContinuousEffectImpl {
+        private final Permanent creature;
+        private final int power;
+        private final int toughness;
+
+        CounterModifier(Permanent creature, Counter counter, int power, int toughness) {
+            super(Duration.EndOfGame, Layer.PTChangingEffects_7, SubLayer.ModifyPT_7c, Outcome.BoostCreature);
+            this.creature = creature;
+            this.power = power;
+            this.toughness = toughness;
+            setOrder(counter.getTimestamp());
+        }
+
+        private CounterModifier(CounterModifier other) {
+            super(other);
+            creature = other.creature;
+            power = other.power;
+            toughness = other.toughness;
+        }
+
+        @Override
+        public CounterModifier copy() {
+            return new CounterModifier(this);
+        }
+
+        @Override
+        public boolean apply(Game game, Ability source) {
+            creature.addPower(power);
+            creature.addToughness(toughness);
+            return true;
+        }
     }
 
     @Override
     public boolean hasLayer(Layer layer) {
-        return layer == Layer.PTChangingEffects_7 || layer == Layer.AbilityAddingRemovingEffects_6;
+        return layer == Layer.AbilityAddingRemovingEffects_6;
     }
 
     @Override

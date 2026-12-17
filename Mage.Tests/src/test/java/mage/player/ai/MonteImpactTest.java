@@ -87,4 +87,93 @@ public class MonteImpactTest extends CardTestPlayerBaseWithMonteCarloAIHelps {
     public void boostOnlyAttackerAfterBlocks() {
         pump(true);
     }
+
+    @Test
+    public void zeroLifePaymentDrawsNothing() {
+        addCard(Zone.BATTLEFIELD, playerA, "Swamp", 5);
+        addCard(Zone.HAND, playerA, "Necrologia");
+        addCard(Zone.LIBRARY, playerA, "Swamp", 22);
+        runCode("pay life", 1, PhaseStep.END_TURN, playerA, (info, player, game) -> {
+            List<String> kept = review(game, player.getId(), "Necrologia");
+            assertFalse(kept.toString(), kept.stream().anyMatch(s -> s.endsWith("X=0")));
+            assertTrue(kept.toString(), kept.stream().anyMatch(s -> s.endsWith("X=1")));
+        });
+        setStopAt(2, PhaseStep.UPKEEP);
+        execute();
+    }
+
+    @Test
+    public void zeroSacrificesLeaveNoTokens() {
+        addCard(Zone.BATTLEFIELD, playerA, "Mountain", 3);
+        addCard(Zone.HAND, playerA, "Devastating Summons");
+        runCode("sacrifice lands", 1, PhaseStep.PRECOMBAT_MAIN, playerA, (info, player, game) -> {
+            List<String> kept = review(game, player.getId(), "Devastating Summons");
+            assertFalse(kept.toString(), kept.stream().anyMatch(s -> s.endsWith("X=0")));
+            assertTrue(kept.toString(), kept.stream().anyMatch(s -> s.endsWith("X=1")));
+        });
+        setStopAt(1, PhaseStep.POSTCOMBAT_MAIN);
+        execute();
+    }
+
+    @Test
+    public void zeroDiscardNeedsIndependentPayoff() {
+        addCard(Zone.BATTLEFIELD, playerA, "Mountain");
+        addCard(Zone.HAND, playerA, "Firestorm");
+        addCard(Zone.HAND, playerA, "Forest", 2);
+        runCode("discard X", 1, PhaseStep.PRECOMBAT_MAIN, playerA, (info, player, game) -> {
+            List<String> kept = review(game, player.getId(), "Firestorm");
+            assertFalse(kept.toString(), kept.stream().anyMatch(s -> s.contains("X=0")));
+            assertTrue(kept.toString(), kept.stream().anyMatch(s -> s.contains("X=1")));
+        });
+        setStopAt(1, PhaseStep.POSTCOMBAT_MAIN);
+        execute();
+    }
+
+    @Test
+    public void unrelatedTokensDoNotJustifyPump() {
+        addCard(Zone.BATTLEFIELD, playerA, "Plains", 2);
+        addCard(Zone.BATTLEFIELD, playerA, "Hill Giant");
+        addCard(Zone.HAND, playerA, "Raise the Alarm");
+        addCard(Zone.BATTLEFIELD, playerB, "Mountain", 2);
+        addCard(Zone.BATTLEFIELD, playerB, "Forest", 2);
+        addCard(Zone.BATTLEFIELD, playerB, "Kessig Wolf Run");
+        addCard(Zone.BATTLEFIELD, playerB, "Grizzly Bears");
+        castSpell(1, PhaseStep.PRECOMBAT_MAIN, playerA, "Raise the Alarm");
+        runCode("token response", 1, PhaseStep.PRECOMBAT_MAIN, playerB, (info, player, game) -> {
+            assertEquals(1, game.getStack().size());
+            List<String> kept = review(game, player.getId(), "Kessig Wolf Run");
+            assertTrue(kept.toString(), kept.isEmpty());
+        });
+        setStopAt(1, PhaseStep.POSTCOMBAT_MAIN);
+        execute();
+    }
+
+    @Test
+    public void pumpCanSaveCreatureInResponse() {
+        addCard(Zone.BATTLEFIELD, playerA, "Mountain");
+        addCard(Zone.HAND, playerA, "Lightning Bolt");
+        addCard(Zone.BATTLEFIELD, playerB, "Forest");
+        addCard(Zone.BATTLEFIELD, playerB, "Grizzly Bears");
+        addCard(Zone.HAND, playerB, "Giant Growth");
+        castSpell(1, PhaseStep.PRECOMBAT_MAIN, playerA, "Lightning Bolt", "Grizzly Bears");
+        runCode("protect target", 1, PhaseStep.PRECOMBAT_MAIN, playerB, (info, player, game) -> {
+            assertEquals(1, game.getStack().size());
+            MCTSExecutor executor = new MCTSExecutor(player.getId(), 1);
+            Game sim = executor.sample(game);
+            List<MCTSNodeNextAction> moves = PriorityNextAction.choices((MCTSPlayer) sim.getPlayer(player.getId()), sim);
+            executor.reviewPriority(sim, moves, System.nanoTime(), TimeUnit.SECONDS.toNanos(4));
+            assertTrue(descriptions(sim, moves).stream().anyMatch(s -> s.contains("Giant Growth")));
+        });
+        setStopAt(1, PhaseStep.POSTCOMBAT_MAIN);
+        execute();
+    }
+
+    @Test
+    public void shareReserveAcrossRepeatedWindows() {
+        assertEquals(100, ComputerPlayerMCTS.reserveSlice(3600, 1200, false, false));
+        assertEquals(200, ComputerPlayerMCTS.reserveSlice(3600, 1100, true, false));
+        assertEquals(100, ComputerPlayerMCTS.reserveSlice(3600, 900, true, true));
+        assertEquals(30, ComputerPlayerMCTS.reserveSlice(3600, 30, true, true));
+        assertEquals(0, ComputerPlayerMCTS.reserveSlice(3600, 0, true, false));
+    }
 }

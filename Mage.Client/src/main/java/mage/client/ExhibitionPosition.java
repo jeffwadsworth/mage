@@ -127,7 +127,10 @@ final class ExhibitionPosition {
         sides = new Side[]{new Side(game, players[0], links, prints), new Side(game, players[1], links, prints)};
         for (CombatGroup group : game.getCombat().getGroups()) {
             for (UUID attacker : group.getAttackers()) {
-                links.add(new Link(attacker, group.getDefenderId(), Kind.ATTACK));
+                // Combat may outlive its defender. Keep the remaining block links.
+                if (group.getDefenderId() != null) {
+                    links.add(new Link(attacker, group.getDefenderId(), Kind.ATTACK));
+                }
                 for (UUID blocker : group.getBlockers()) {
                     links.add(new Link(blocker, attacker, Kind.BLOCK));
                 }

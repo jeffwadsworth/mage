@@ -55,6 +55,26 @@ final class MCTSNextActionFactory {
         if (!full.isEmpty()) {
             plans.remove(full);
             plans.add(0, full);
+            // At the cap, early combinations can leave later entries unused.
+            // Keep the spread assignment and a few common-destination variants.
+            if (plans.size() == MAX_ACTIONS && full.size() > 1) {
+                int slot = 1;
+                for (UUID option : choices.get(full.keySet().iterator().next())) {
+                    if (slot > 3) {
+                        break;
+                    }
+                    Map<UUID, List<UUID>> together = new LinkedHashMap<>();
+                    for (UUID id : full.keySet()) {
+                        if (choices.get(id).contains(option)) {
+                            together.put(id, java.util.Collections.singletonList(option));
+                        }
+                    }
+                    if (together.size() == full.size() && !plans.contains(together)) {
+                        plans.remove(plans.size() - 1);
+                        plans.add(slot++, together);
+                    }
+                }
+            }
         }
         return plans;
     }

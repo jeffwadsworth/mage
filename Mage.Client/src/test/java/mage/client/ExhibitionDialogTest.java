@@ -374,6 +374,30 @@ public class ExhibitionDialogTest {
     }
 
     @Test
+    public void replayKeepsBlocksWhenDefenderHasLeftPlay() throws Exception {
+        duel = new ExhibitionDuel(frame -> fail());
+        ExhibitionPosition board = position();
+        java.util.UUID attacker = java.util.UUID.randomUUID();
+        board.links.clear();
+        board.links.add(new ExhibitionPosition.Link(attacker, null, ExhibitionPosition.Kind.ATTACK));
+        board.links.add(new ExhibitionPosition.Link(java.util.UUID.randomUUID(), attacker, ExhibitionPosition.Kind.BLOCK));
+        ExhibitionDuel.Frame frame = new ExhibitionDuel.Frame("Combat", new String[]{"A", "B"}, "", "", "", false,
+                board, board, Collections.emptyList());
+        java.nio.file.Path file = java.nio.file.Files.createTempFile("combat", ".xmage-replay");
+        try {
+            new ExhibitionReplay(Collections.singletonList(frame), 0).save(file);
+            ExhibitionDuel.Frame loaded = ExhibitionReplay.load(file).frames.get(0);
+            for (ExhibitionPosition saved : Arrays.asList(loaded.before, loaded.after)) {
+                assertEquals(1, saved.links.size());
+                assertEquals(ExhibitionPosition.Kind.BLOCK, saved.links.get(0).kind);
+                assertEquals(attacker, saved.links.get(0).to);
+            }
+        } finally {
+            java.nio.file.Files.deleteIfExists(file);
+        }
+    }
+
+    @Test
     public void rejectsUnknownReplayVersion() throws Exception {
         java.nio.file.Path file = java.nio.file.Files.createTempFile("future", ".xmage-replay");
         try {

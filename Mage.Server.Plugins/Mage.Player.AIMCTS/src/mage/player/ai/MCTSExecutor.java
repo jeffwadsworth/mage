@@ -297,15 +297,7 @@ final class MCTSExecutor {
                     }
                 }
             }
-            review = new MaterialReview(this, initial, actor, start, budget / 3);
-            try {
-                // Check cost-free material and high X before the review clock expires.
-                moves.sort(java.util.Comparator.comparingInt(m -> VariablePlays.order((PriorityNextAction) m)));
-                moves.removeIf(move -> review.hold((PriorityNextAction) move));
-                review.removeDominated(moves);
-            } finally {
-                review = null;
-            }
+            reviewPriority(initial, moves, start, budget / 3);
         }
         if (moves.size() <= 1) {
             return moves.isEmpty() ? null : moves.get(0);
@@ -690,7 +682,19 @@ final class MCTSExecutor {
                 && (payment.mean() == 1 || payment.mean() - pass.mean() >= 0.01);
     }
 
-    private Game sample(Game live) {
+    void reviewPriority(Game initial, List<MCTSNodeNextAction> moves, long start, long allowance) {
+        review = new MaterialReview(this, initial, actor, start, allowance);
+        try {
+            // Check cost-free material and high X before the review clock expires.
+            moves.sort(java.util.Comparator.comparingInt(m -> VariablePlays.order((PriorityNextAction) m)));
+            moves.removeIf(move -> review.hold((PriorityNextAction) move));
+            review.removeDominated(moves);
+        } finally {
+            review = null;
+        }
+    }
+
+    Game sample(Game live) {
         Game sim = live.createSimulationForAI();
         sim.setGameOptions(live.getOptions().copy());
         sim.getOptions().stopOnTurn = null;
@@ -748,7 +752,7 @@ final class MCTSExecutor {
             return false;
         }
         List<MCTSNodeNextAction> moves = MCTSNextActionFactory.choices(decision, player, sim);
-        if (decision == NextAction.PRIORITY && moves.size() > 1 && sim.getStack().isEmpty()) {
+        if (decision == NextAction.PRIORITY && moves.size() > 1) {
             review = new MaterialReview(this, sim, player.getId(), start, budget);
             try {
                 moves.removeIf(option -> review.unsafeTarget((PriorityNextAction) option));

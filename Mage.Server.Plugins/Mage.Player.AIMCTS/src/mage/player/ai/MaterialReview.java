@@ -31,6 +31,10 @@ final class MaterialReview {
     private final long start;
     private final long allowance;
     private boolean settled;
+    private Permanent contested;
+    private int replyIndex;
+    private boolean answered;
+    private boolean moreReplies;
     private int steps;
     private boolean advanceToAttack;
     private Game passed;
@@ -93,6 +97,12 @@ final class MaterialReview {
         }
         if (!initial.getStack().isEmpty() || move.ability().isModal()) {
             return false;
+        }
+        // A rollout can otherwise spend the newly deployed resource on
+        // a losing follow-up that the live decision would have rejected.
+        // Use the same material comparison regardless of who is targeted.
+        if (move.spendsResources()) {
+            return reason(move, false) != null;
         }
         Set<UUID> targets = AiAnalysis.targets(move.ability());
         if (targets.size() != 1) {
@@ -203,7 +213,14 @@ final class MaterialReview {
         boolean free = root && !responding && targets.isEmpty() && noExpenditure(ability)
                 && initial.getPermanent(ability.getSourceId()) != null
                 && actor.equals(initial.getPermanent(ability.getSourceId()).getControllerId());
-        if (!verify && !free && !shield && !preview && !sacrifice && !friendly && !grant && (!spell || initial.getCard(ability.getSourceId()) == null
+        // Verify development on a copy, including the actual payment and
+        // entry triggers. Only an observed net gain can break a close tie.
+        boolean deployment = root && !responding && spell && targets.isEmpty()
+                && initial.getPlayer(actor).getHand().contains(ability.getSourceId())
+                && initial.getCard(ability.getSourceId()) != null
+                && initial.getCard(ability.getSourceId()).isPermanent(initial);
+        if (!deployment && !verify && !free && !shield && !preview && !sacrifice && !friendly && !grant
+                && (!spell || initial.getCard(ability.getSourceId()) == null
                 || initial.getCard(ability.getSourceId()).isPermanent(initial))) {
             return null;
         }
@@ -232,6 +249,12 @@ final class MaterialReview {
                 return "incomplete tactical comparison";
             }
             return null;
+        }
+
+        if (root && spell && !responding && target != null && !friendly
+                && after.getPermanent(target.getId()) == null && !throughDamage
+                && !advanceToAttack && answeredWithoutLoss(move, target)) {
+            return "public reply preserves the target without a material trade";
         }
 
         if (verify) {
@@ -403,7 +426,16 @@ final class MaterialReview {
             }
         }
         if (root && net > 0 && !lost && !selfDamage) {
-            search.gain(move, net);
+            if (!deployment || preview) {
+                search.gain(move, net);
+            } else {
+                Permanent entered = after.getPermanent(ability.getSourceId());
+                if (entered != null && actor.equals(entered.getControllerId())
+                        && after.getPlayer(actor).getLife() >= initial.getPlayer(actor).getLife()
+                        && after.getPlayer(actor).getHand().size() >= initial.getPlayer(actor).getHand().size() - 1) {
+                    search.recordDeployment(move);
+                }
+            }
         }
         if (!lost && !selfDamage) {
             return null;
@@ -420,6 +452,60 @@ final class MaterialReview {
             return String.format(java.util.Locale.ROOT, "material loss %.2f", net);
         }
         return null;
+    }
+
+    // Re-run the same cast, allowing one legal, publicly visible reply.
+    // A speculative card in a sampled hand must never veto a real play.
+    private boolean answeredWithoutLoss(PriorityNextAction move, Permanent target) {
+        boolean completed = settled;
+        contested = target;
+        try {
+            for (replyIndex = 0; replyIndex < 4 && !expired(); replyIndex++) {
+                answered = moreReplies = false;
+                Game result = settle(move);
+                if (answered && result != null && settled && !result.checkIfGameIsOver()
+                        && result.getTotalErrorsCount() == initial.getTotalErrorsCount()) {
+                    Permanent kept = result.getPermanent(target.getId());
+                    if (kept != null && target.getControllerId().equals(kept.getControllerId())
+                            && initial.getState().getZoneChangeCounter(target.getId())
+                            == result.getState().getZoneChangeCounter(target.getId())
+                            && advantage(result) < advantage(initial)
+                            && !savedMaterial(initial, result)
+                            && MCTSExecutor.position(result.getPlayer(target.getControllerId()), result)
+                            >= MCTSExecutor.position(initial.getPlayer(target.getControllerId()), initial)) {
+                        return true;
+                    }
+                }
+                if (!moreReplies) {
+                    break;
+                }
+            }
+            return false;
+        } finally {
+            contested = null;
+            settled = completed;
+        }
+    }
+
+    private boolean tryReply(MCTSPlayer player, Game game) {
+        int index = 0;
+        PriorityNextAction selected = null;
+        for (MCTSNodeNextAction action : PriorityNextAction.choices(player, game)) {
+            PriorityNextAction reply = (PriorityNextAction) action;
+            ActivatedAbility ability = reply.ability();
+            if (reply.isPass() || ability instanceof SpellAbility || initial.getPermanent(ability.getSourceId()) == null
+                    || !(contested.getId().equals(ability.getSourceId())
+                    || AiAnalysis.targets(ability).contains(contested.getId()))) {
+                continue;
+            }
+            if (index++ == replyIndex) {
+                selected = reply;
+            } else if (selected != null) {
+                moreReplies = true;
+                break;
+            }
+        }
+        return selected != null && selected.apply(player, game);
     }
 
     private boolean savedMaterial(Game before, Game after) {
@@ -583,6 +669,13 @@ final class MaterialReview {
                 || game.getTurnNum() != initial.getTurnNum()) {
             game.pause();
             return false;
+        }
+        if (contested != null && !answered && !game.getStack().isEmpty()
+                && contested.getControllerId().equals(player.getId())) {
+            answered = tryReply((MCTSPlayer) player, game);
+            if (answered) {
+                return true;
+            }
         }
         if (payoffSource != null && game.getStack().stream().anyMatch(s ->
                 payoffSource.equals(s.getSourceId()) && s.getStackAbility() instanceof mage.abilities.DelayedTriggeredAbility)) {

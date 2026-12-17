@@ -363,6 +363,10 @@ public class MageFrame extends javax.swing.JFrame implements MageClient {
         // tooltips delay in ms
         ToolTipManager.sharedInstance().setDismissDelay(Constants.TOOLTIPS_DELAY_MS);
 
+        JButton exhibition = new JButton("AI vs AI");
+        exhibition.setToolTipText("Watch a local AI exhibition with both hands and search scores");
+        exhibition.addActionListener(e -> ExhibitionDialog.open(this));
+        mageToolbar.add(exhibition, 0);
         mageToolbar.add(createSwitchPanelsButton(), 0);
         mageToolbar.add(new javax.swing.JToolBar.Separator(), 1);
 

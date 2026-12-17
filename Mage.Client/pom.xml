@@ -16,6 +16,21 @@
     <dependencies>
         <dependency>
             <groupId>org.mage</groupId>
+            <artifactId>mage-game-twoplayerduel</artifactId>
+            <version>${project.version}</version>
+        </dependency>
+        <dependency>
+            <groupId>org.mage</groupId>
+            <artifactId>mage-player-ai-mad</artifactId>
+            <version>${project.version}</version>
+        </dependency>
+        <dependency>
+            <groupId>org.mage</groupId>
+            <artifactId>mage-player-ai-mcts</artifactId>
+            <version>${project.version}</version>
+        </dependency>
+        <dependency>
+            <groupId>org.mage</groupId>
             <artifactId>mage</artifactId>
             <version>${project.version}</version>
         </dependency>

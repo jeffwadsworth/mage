@@ -19,6 +19,7 @@ final class Counterattack {
     private final long limit;
     private int steps;
     private boolean ready;
+    private boolean passedWindow;
 
     Counterattack(MCTSExecutor search, Game game, UUID actor, long start, long limit) {
         this.search = search;
@@ -60,13 +61,6 @@ final class Counterattack {
             if (move == hold) {
                 continue;
             }
-            if (move instanceof PriorityNextAction) {
-                PriorityNextAction option = (PriorityNextAction) move;
-                Permanent p = initial.getPermanent(option.ability().getSourceId());
-                if (power < life && !option.spendsResources() && (p == null || !p.isCreature(initial))) {
-                    continue;
-                }
-            }
             alternatives.add(move);
         }
         if (alternatives.isEmpty()) {
@@ -85,6 +79,15 @@ final class Counterattack {
         for (MCTSNodeNextAction move : alternatives) {
             if (expired()) {
                 break;
+            }
+            // Once the baseline loses, compare every alternative within
+            // budget, even those the preliminary estimate considered safe.
+            if (safe > 0 && move instanceof PriorityNextAction) {
+                PriorityNextAction option = (PriorityNextAction) move;
+                Permanent p = initial.getPermanent(option.ability().getSourceId());
+                if (power < life && !option.spendsResources() && (p == null || !p.isCreature(initial))) {
+                    continue;
+                }
             }
             double value = exposure(move);
             if (value == 0) {
@@ -121,6 +124,7 @@ final class Counterattack {
         Game next = initial.createSimulationForAI();
         next.setGameOptions(initial.getOptions().copy());
         ready = false;
+        passedWindow = false;
         steps = 0;
         if (!move.apply(next.getPlayer(actor), next)) {
             return Double.NaN;
@@ -130,7 +134,7 @@ final class Counterattack {
         if (expired() || next.getTotalErrorsCount() != initial.getTotalErrorsCount()) {
             return Double.NaN;
         }
-        if (next.checkIfGameIsOver()) {
+        if (passedWindow || next.checkIfGameIsOver()) {
             return search.evaluate(next);
         }
         if (!ready || !next.getCombat().getGroups().isEmpty()) {
@@ -150,6 +154,16 @@ final class Counterattack {
         }
         if (decision == NextAction.SELECT_ATTACKERS && rival.equals(player.getId())) {
             ready = true;
+            game.pause();
+            return false;
+        }
+        // The engine can skip the decision entirely. Reaching the next
+        // window is a completed observation, unlike a timeout.
+        if (decision == NextAction.PRIORITY && rival.equals(game.getActivePlayerId())
+                && initial.getTurnNum() < game.getTurnNum()
+                && (game.getTurnStepType() == PhaseStep.POSTCOMBAT_MAIN
+                || game.getTurnStepType() == PhaseStep.END_TURN)) {
+            passedWindow = true;
             game.pause();
             return false;
         }

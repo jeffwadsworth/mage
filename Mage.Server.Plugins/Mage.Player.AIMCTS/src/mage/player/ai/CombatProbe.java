@@ -37,25 +37,34 @@ final class CombatProbe {
         return sampled != null ? sampled : openLethal(moves);
     }
 
-    // When enumeration hits the cap, test the generator's first candidate
+    // When enumeration hits the cap, test the generator's leading candidates
     // against separated replies. This is a sample, not an exhaustive proof.
     private MCTSNodeNextAction sampledFinish(List<MCTSNodeNextAction> moves) {
         if (moves.size() < MCTSNextActionFactory.MAX_ACTIONS) {
             return null;
         }
-        MCTSNodeNextAction candidate = moves.get(0);
+        for (int i = 0; i < 4 && !expired(); i++) {
+            MCTSNodeNextAction candidate = moves.get(i);
+            if (sampledFinish(candidate)) {
+                return candidate;
+            }
+        }
+        return null;
+    }
+
+    private boolean sampledFinish(MCTSNodeNextAction candidate) {
         if (play(candidate, 0, -1) != 1 || expired() || blockCount < 1) {
-            return null;
+            return false;
         }
         int replies = blockCount;
         int samples = Math.min(5, replies);
         for (int i = 1; i < samples; i++) {
             int index = i * (replies - 1) / (samples - 1);
             if (play(candidate, index, -1) != 1 || expired() || blockCount != replies) {
-                return null;
+                return false;
             }
         }
-        return candidate;
+        return true;
     }
 
     // For smaller lists require a win with no blocking choice. A

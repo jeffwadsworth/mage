@@ -18,12 +18,13 @@ public class MonteDecisionCoverageTest extends CardTestPlayerBaseWithMonteCarloA
 
     @Test
     public void findWinningContinuationOnWideBoard() {
-        setLife(playerB, 10);
+        setLife(playerB, 26);
         addCard(BATTLEFIELD, playerA, "Elspeth, Sun's Champion");
         addCounters(1, UPKEEP, playerA, "Elspeth, Sun's Champion", CounterType.LOYALTY, 3);
         addCard(BATTLEFIELD, playerA, "Eager Cadet", 16);
         addCard(BATTLEFIELD, playerB, "Grizzly Bears", 5);
         addCard(BATTLEFIELD, playerB, "Skyhunter Skirmisher", 2);
+        addCard(BATTLEFIELD, playerB, "Garruk Wildspeaker");
         addCard(BATTLEFIELD, playerA, "Plains", 7);
         addCard(HAND, playerA, "Thraben Inspector");
         addCard(HAND, playerA, "Myr Retriever");
@@ -48,6 +49,20 @@ public class MonteDecisionCoverageTest extends CardTestPlayerBaseWithMonteCarloA
         setStopAt(1, END_TURN);
         execute();
         assertPermanentCount(playerA, "Beast Token", 1);
+    }
+
+    @Test
+    public void compareEveryAlternativeWhenPassingLoses() {
+        setLife(playerA, 10);
+        addCard(BATTLEFIELD, playerA, "Elspeth, Sun's Champion");
+        addCard(BATTLEFIELD, playerA, "Wall of Omens");
+        addCard(BATTLEFIELD, playerA, "Solemn Simulacrum");
+        addCard(BATTLEFIELD, playerB, "Skyhunter Skirmisher", 1, true);
+        addCounters(1, UPKEEP, playerB, "Skyhunter Skirmisher", CounterType.P1P1, 4);
+        aiPlayPriority(1, PRECOMBAT_MAIN, playerA);
+        setStopAt(1, END_TURN);
+        execute();
+        assertGraveyardCount(playerB, "Skyhunter Skirmisher", 1);
     }
 
     @Test

@@ -71,7 +71,7 @@ final class MadTurnSearch {
                 }
             }
             // Publish a fresh snapshot. A timeout may leave the worker running.
-            Result snapshot = new Result(best.play, best.plan, best.value);
+            Result snapshot = best.scored(best.value);
             snapshot.line = best.line;
             best = snapshot;
             best.alternatives = top;
@@ -95,6 +95,7 @@ final class MadTurnSearch {
     private final Map<String, String> preferred;
     private boolean checkDefense;
     private boolean preview;
+    private boolean priorityPreview;
     private boolean counterattack;
     private boolean combatFinished;
 
@@ -135,6 +136,20 @@ final class MadTurnSearch {
         final Ability play;
         final Map<UUID, List<UUID>> plan;
         final int value;
+        Boolean answer;
+        Integer amount;
+
+        MadPlayer.Trial trial() {
+            return new MadPlayer.Trial(play, answer, amount);
+        }
+
+        Result scored(int score) {
+            Result result = new Result(play, plan, score);
+            result.answer = answer;
+            result.amount = amount;
+            return result;
+        }
+
         int depth;
         String line;
         List<Result> alternatives = Collections.emptyList();
@@ -159,6 +174,9 @@ final class MadTurnSearch {
                 for (UUID id : target.getTargets()) {
                     key.append('/').append(id).append('=').append(target.getTargetAmount(id));
                 }
+            }
+            if (answer != null || amount != null) {
+                key.append('/').append(answer).append('/').append(amount);
             }
             return key.toString();
         }
@@ -194,11 +212,11 @@ final class MadTurnSearch {
                 StrategicPlan.sampleHidden(perspective, player, game);
             }
         }
-        checkDefense = Boolean.TRUE.equals(attack) && game.getPlayers().size() == 2
+        checkDefense = !Boolean.FALSE.equals(attack) && game.getPlayers().size() == 2
                 && perspective.equals(game.getActivePlayerId());
-        race = checkDefense && crowded(game) && game.getPlayers().values().stream().allMatch(p ->
+        race = checkDefense && (attack == null || crowded(game) && game.getPlayers().values().stream().allMatch(p ->
                 game.getBattlefield().getAllActivePermanents(p.getId()).stream()
-                        .filter(c -> c.isCreature(game) && c.getPower().getValue() > 0).limit(3).count() == 3);
+                        .filter(c -> c.isCreature(game) && c.getPower().getValue() > 0).limit(3).count() == 3));
         List<Ability> plays = attack == null ? options(game, perspective) : null;
         if (plays != null) {
             plays.removeIf(play -> TemporaryCombatTrick.hold(game, play));
@@ -215,7 +233,9 @@ final class MadTurnSearch {
             // On a crowded battlefield, finish a small but diverse set of
             // lines before expanding the lists. Keep its result on timeout.
             iteration = depth;
-            preview = attack != null && depth == 0 && crowded(game);
+            preview = depth == 0 && crowded(game);
+            // Compare immediate outcomes before spending the budget on replies.
+            priorityPreview = preview && attack == null && checkDefense;
             deeper = preview;
             if (ranking != null) {
                 ranking.clear();
@@ -332,7 +352,7 @@ final class MadTurnSearch {
                 return score;
             }
         }
-        if (counterattack || !checkDefense || game.checkIfGameIsOver() || exhausted()) {
+        if (counterattack || priorityPreview || !checkDefense || game.checkIfGameIsOver() || exhausted()) {
             return score;
         }
         UUID opponent = game.getOpponents(perspective, true).stream().findFirst().orElse(null);
@@ -341,9 +361,8 @@ final class MadTurnSearch {
             return score;
         }
 
-        // In a standoff, compare trades and pressure after the opponent's
-        // whole reply, including end-step effects. Outside standoffs a
-        // survival test is sufficient. Neither player casts future draws.
+        // Priority decisions and standoffs compare the opponent's whole reply.
+        // Other attack decisions only need the survival check.
         Game reply = copy(game);
         if (reply.getState().getTurnMods().useNextExtraTurn() != null) {
             return score;
@@ -488,7 +507,8 @@ final class MadTurnSearch {
         }
         Integer previousPass = rootPass;
         Result best = null;
-        for (Result move : moves) {
+        for (int index = 0; index < moves.size(); index++) {
+            Result move = moves.get(index);
             if (exhausted() || interrupted) {
                 interrupted = true;
                 break;
@@ -504,7 +524,26 @@ final class MadTurnSearch {
             } else if (move.play instanceof PassAbility) {
                 sim.getPlayer(actor).pass(sim);
             } else {
-                if (!ComputerPlayer6.perform(sim, sim.getPlayer(actor), move.play.copy())) {
+                MadPlayer player = (MadPlayer) sim.getPlayer(actor);
+                MadPlayer.Trial trial = move.trial();
+                boolean played = player.attempt(trial, () -> ComputerPlayer6.perform(sim, player, move.play.copy()));
+                // Branch on the first optional choice. Repeated prompts retain
+                // their ordinary defaults so a repeatable choice cannot loop.
+                if (move.answer == null && trial.usedAnswer != null) {
+                    Result other = new Result(move.play, null, 0);
+                    other.answer = !trial.usedAnswer;
+                    moves.add(index + 1, other);
+                }
+                move.answer = trial.usedAnswer;
+                move.amount = trial.usedAmount;
+                if (!played) {
+                    // The initial estimate can exceed the feasible amount. Let
+                    // the engine validate a smaller bid on a fresh copy.
+                    if (move.amount != null && move.amount > trial.minimum) {
+                        Result smaller = move.scored(0);
+                        smaller.amount = trial.minimum + (move.amount - trial.minimum) / 2;
+                        moves.add(index + 1, smaller);
+                    }
                     continue;
                 }
                 sim.getState().handleSimultaneousEvent(sim);
@@ -539,11 +578,11 @@ final class MadTurnSearch {
                     && ((previousPass != null && value > previousPass)
                     || (published != null && published.value <= value && move.key().equals(published.key())));
             if (root && ranking != null) {
-                ranking.add(new Result(move.play, move.plan, value));
+                ranking.add(move.scored(value));
             }
             if (best == null || (maximize ? value > best.value : value < best.value)
                     || (value == best.value && (provenPlay || move.play instanceof PassAbility))) {
-                best = new Result(move.play, move.plan, value);
+                best = move.scored(value);
                 if (strategy != null && ranking != null) {
                     best.line = continuation;
                     if (!root && maximize && move.play != null && !(move.play instanceof PassAbility)) {
@@ -612,7 +651,7 @@ final class MadTurnSearch {
             int cards = current.getHand().size();
             // The first two cards restore options. With a stocked hand,
             // the marginal value drops, especially for life-paid draws.
-            int adjustment = -100 * reserve + 45 * cards + 60 * Math.min(2, cards);
+            int adjustment = -100 * reserve + 65 * cards + 40 * Math.min(2, cards);
             // A selected next draw is worth less than a card already in hand.
             if (current.getId().equals(player) && current instanceof SimulatedPlayer2
                     && ((SimulatedPlayer2) current).hasSelectedDraw(game)) {
@@ -912,7 +951,7 @@ final class MadTurnSearch {
         if (counterattack) {
             limit = attack ? 4 : 8;
         } else if (preview) {
-            limit = attack ? 12 : 8;
+            limit = priorityPreview ? 4 : (attack ? 12 : 8);
         }
         List<Map<UUID, List<UUID>>> result = new ArrayList<>(ordered);
         return result.subList(0, Math.min(limit, result.size()));

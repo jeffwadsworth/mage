@@ -32,7 +32,7 @@ import java.util.*;
  *
  * @author BetaSteward_at_googlemail.com, JayDi85
  */
-public final class SimulatedPlayer2 extends ComputerPlayer {
+public final class SimulatedPlayer2 extends MadPlayer {
 
     private static final Logger logger = Logger.getLogger(SimulatedPlayer2.class);
 

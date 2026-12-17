@@ -21,7 +21,7 @@ import java.util.*;
 import java.util.concurrent.*;
 
 /** Shared search and execution for MAD. */
-public class ComputerPlayer6 extends ComputerPlayer {
+public class ComputerPlayer6 extends MadPlayer {
     private static final Logger logger = Logger.getLogger(ComputerPlayer6.class);
     private static final ExecutorService workers = Executors.newFixedThreadPool(
             COMPUTER_MAX_THREADS_FOR_SIMULATIONS, new XmageThreadFactory(ThreadUtils.THREAD_PREFIX_AI_SIMULATION_MAD));
@@ -33,6 +33,7 @@ public class ComputerPlayer6 extends ComputerPlayer {
     // Search history is private to the live player. Copies for simulations
     // and rollback must not spend the live clock or publish old decisions.
     private transient TurnBudget budget;
+    private transient boolean hasDecision;
 
     static final class TurnBudget {
         final UUID gameId;
@@ -98,6 +99,11 @@ public class ComputerPlayer6 extends ComputerPlayer {
         if (slice == 0) {
             return null;
         }
+        // Leave time for class loading on the first decision, while reserving
+        // at least half the initial clock for subsequent searches.
+        if (!hasDecision) {
+            slice = Math.max(slice, Math.min(budget.remaining / 2, TimeUnit.MILLISECONDS.toNanos(1400)));
+        }
         MadTurnSearch search = new MadTurnSearch(actor, 768, start + slice, attack != null, budget.hints);
         if (game instanceof AiAnalysis) {
             search.enableAnalysis();
@@ -127,6 +133,7 @@ public class ComputerPlayer6 extends ComputerPlayer {
             budget.spend(System.nanoTime() - start);
         }
         MadTurnSearch.Result best = search.best();
+        hasDecision |= best != null;
         if (best != null && game instanceof AiAnalysis) {
             List<String> rows = new ArrayList<>();
             if (strategy != null && best.line != null) {
@@ -157,7 +164,7 @@ public class ComputerPlayer6 extends ComputerPlayer {
             if (result != null && !(result.play instanceof PassAbility)) {
                 Ability play = result.play;
                 String key = game.getState().getValue(true, game) + getManaPool() + result.key();
-                if (actionCache.add(key) && perform(game, this, play.copy())) {
+                if (actionCache.add(key) && attempt(result.trial(), () -> perform(game, this, play.copy()))) {
                     // Retain priority, including the option of responding to our own spell.
                     return true;
                 }

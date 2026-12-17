@@ -1,7 +1,6 @@
 package mage.cards.h;
 
 import java.util.UUID;
-import mage.MageObjectReference;
 import mage.abilities.Ability;
 import mage.abilities.common.SimpleStaticAbility;
 import mage.abilities.effects.ContinuousEffectImpl;
@@ -12,7 +11,9 @@ import mage.constants.Duration;
 import mage.constants.Layer;
 import mage.constants.Outcome;
 import mage.constants.SubLayer;
+import mage.constants.Zone;
 import mage.filter.StaticFilters;
+import mage.filter.common.FilterCreaturePermanent;
 import mage.game.Game;
 import mage.game.permanent.Permanent;
 import mage.players.Player;
@@ -63,20 +64,17 @@ public final class Humility extends CardImpl {
             if (player == null) {
                 return false;
             }
-            if (layer == Layer.AbilityAddingRemovingEffects_6) {
-                affectedObjectList.clear();
-                for (Permanent permanent : game.getBattlefield().getActivePermanents(
-                        StaticFilters.FILTER_PERMANENT_CREATURE, source.getControllerId(), source, game)) {
-                    affectedObjectList.add(new MageObjectReference(permanent, game));
-                    permanent.removeAllAbilities(source.getSourceId(), game);
-                }
-            } else if (layer == Layer.PTChangingEffects_7 && sublayer == SubLayer.SetPT_7b) {
-                for (MageObjectReference ref : affectedObjectList) {
-                    Permanent permanent = ref.getPermanent(game);
-                    if (permanent != null) {
-                        permanent.getPower().setModifiedBaseValue(1);
-                        permanent.getToughness().setModifiedBaseValue(1);
-                    }
+            for (Permanent permanent : game.getBattlefield().getActivePermanents(
+                    StaticFilters.FILTER_PERMANENT_CREATURE, source.getControllerId(), source, game)) {
+                switch (layer) {
+                    case AbilityAddingRemovingEffects_6:
+                        permanent.removeAllAbilities(source.getSourceId(), game);
+                        break;
+                    case PTChangingEffects_7:
+                        if (sublayer == SubLayer.SetPT_7b) {
+                            permanent.getPower().setModifiedBaseValue(1);
+                            permanent.getToughness().setModifiedBaseValue(1);
+                        }
                 }
             }
             return true;

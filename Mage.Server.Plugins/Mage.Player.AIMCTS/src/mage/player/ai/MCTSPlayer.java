@@ -102,28 +102,39 @@ public class MCTSPlayer extends ComputerPlayer {
 
     public List<Ability> getPlayableOptions(Game game) {
         List<Ability> result = new ArrayList<>();
+        List<Ability> variants = new ArrayList<>();
         for (ActivatedAbility original : getPlayable(game, true)) {
             // The regular computer player's payment routine activates mana sources.
             if (original.getAbilityType() == AbilityType.ACTIVATED_MANA) {
                 continue;
             }
+            // Apply the cap after reserving a representative of each
+            // original action, including those following large target sets.
+            List<Ability> options = new ArrayList<>();
             Ability ability = original.copy();
             if (ability.getManaCostsToPay().getVariableCosts().isEmpty()) {
                 List<Ability> payments = new ArrayList<>();
                 PriorityNextAction.addPayments(ability, game, payments);
                 for (Ability payment : payments) {
-                    addOptions(payment, game, result);
-                    if (result.size() >= MAX_ACTIONS - 1) {
+                    addOptions(payment, game, options);
+                    if (!options.isEmpty() && variants.size() + result.size() + options.size() >= MAX_ACTIONS - 1) {
                         break;
                     }
                 }
             } else {
-                simulateVariableCosts(ability, result, game);
+                simulateVariableCosts(ability, options, game);
+            }
+            if (!options.isEmpty()) {
+                result.add(options.get(0));
+                for (int i = 1; i < options.size() && variants.size() + result.size() < MAX_ACTIONS - 1; i++) {
+                    variants.add(options.get(i));
+                }
             }
             if (result.size() >= MAX_ACTIONS - 1) {
                 break;
             }
         }
+        result.addAll(variants.subList(0, Math.min(variants.size(), MAX_ACTIONS - 1 - result.size())));
         result.add(new PassAbility());
         return result;
     }

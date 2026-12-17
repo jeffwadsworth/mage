@@ -11,8 +11,21 @@ final class AdaptiveSearch {
         int count;
         double mean;
         private double sumSquares;
+        private double scale;
+        private boolean consistent = true;
+
+        void compare(double score, double baseline) {
+            // The evaluator compresses equal material differences near either
+            // end of tanh. Its local slope is 1 - tanh(x)^2. Use the less
+            // compressed endpoint and keep a floor even at saturation.
+            double offset = Math.min(Math.abs(baseline - 0.5), Math.abs(score - 0.5))
+                    / MCTSExecutor.SCORE_RANGE;
+            scale = Math.max(scale, Math.max(0.2, 1 - offset * offset));
+            add(score - baseline);
+        }
 
         void add(double difference) {
+            consistent &= difference > 0;
             count++;
             double change = difference - mean;
             mean += change / count;
@@ -25,7 +38,8 @@ final class AdaptiveSearch {
 
         // A conservative decision margin, not a calibrated probability of winning.
         double margin() {
-            return Math.max(0.025 / Math.sqrt(Math.max(1, count)), error());
+            double floor = count >= 3 && consistent && scale > 0 ? 0.025 * scale : 0.025;
+            return Math.max(floor / Math.sqrt(Math.max(1, count)), error());
         }
 
         // A productive land drop can win a statistical tie. Do not extend
@@ -80,7 +94,7 @@ final class AdaptiveSearch {
     }
 
     void record(MCTSNodeNextAction move, double score, double baseline, int depth) {
-        stats(move).add(score - baseline);
+        stats(move).compare(score, baseline);
         pairs++;
         deepest = Math.max(deepest, depth);
     }

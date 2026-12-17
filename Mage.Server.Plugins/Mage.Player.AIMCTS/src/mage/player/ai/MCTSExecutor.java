@@ -854,6 +854,8 @@ final class MCTSExecutor {
         return !move.isPass();
     }
 
+    static final double SCORE_RANGE = 0.45;
+
     double evaluate(Game sim) {
         Player me = sim.getPlayer(actor);
         if (me.hasWon()) {
@@ -869,7 +871,7 @@ final class MCTSExecutor {
                 .mapToDouble(p -> position(p, sim)).average().orElse(0);
         // Keep heuristic values strictly inside the terminal win/loss range.
         double potential = plan == null ? 0 : plan.potential(sim, me) / 80.0;
-        return 0.5 + 0.45 * Math.tanh((position(me, sim) + potential - rival) / 12.0);
+        return 0.5 + SCORE_RANGE * Math.tanh((position(me, sim) + potential - rival) / 12.0);
     }
 
     static double lifeValue(int life) {

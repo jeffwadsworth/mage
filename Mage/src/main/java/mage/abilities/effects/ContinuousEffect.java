@@ -37,6 +37,11 @@ public interface ContinuousEffect extends Effect {
 
     boolean hasLayer(Layer layer);
 
+    // CR 613.8a: removing the ability can prevent a layer 6 effect from starting.
+    default boolean removesAbility(Ability source, Ability candidate, Game game) {
+        return false;
+    }
+
     boolean isInactive(Ability source, Game game);
 
     /**
@@ -51,6 +56,12 @@ public interface ContinuousEffect extends Effect {
     Layer getLayer();
 
     SubLayer getSublayer();
+
+    // Custom effects may implement several parts in apply(layer, sublayer, ...).
+    // They can override this to declare the exact sublayers for dependency checks.
+    default boolean hasSublayer(SubLayer step) {
+        return getSublayer() == null || getSublayer() == SubLayer.NA || getSublayer() == step;
+    }
 
     List<MageObjectReference> getAffectedObjects();
 

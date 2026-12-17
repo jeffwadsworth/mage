@@ -33,6 +33,11 @@ public class LoseAllAbilitiesTargetEffect extends ContinuousEffectImpl {
     }
 
     @Override
+    public boolean removesAbility(Ability source, Ability candidate, Game game) {
+        return getTargetPointer().getTargets(game, source).contains(candidate.getSourceId());
+    }
+
+    @Override
     public boolean apply(Game game, Ability source) {
         int affectedTargets = 0;
         for (UUID permanentId : getTargetPointer().getTargets(game, source)) {

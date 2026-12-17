@@ -154,7 +154,7 @@ public class BecomesCreatureAllEffect extends ContinuousEffectImpl {
                 || layer == Layer.AbilityAddingRemovingEffects_6
                 || layer == Layer.ColorChangingEffects_5
                 || layer == Layer.TypeChangingEffects_4
-                || layer == Layer.TextChangingEffects_3;
+                || (loseName && layer == Layer.TextChangingEffects_3);
     }
 
     @Override

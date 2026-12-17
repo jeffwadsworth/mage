@@ -63,6 +63,13 @@ class YixlidJailerEffect extends ContinuousEffectImpl {
     }
 
     @Override
+    public boolean removesAbility(Ability source, Ability candidate, Game game) {
+        return candidate.getZone() == Zone.GRAVEYARD
+                && game.getState().getZone(candidate.getSourceId()) == Zone.GRAVEYARD
+                && game.getState().getPlayersInRange(source.getControllerId(), game).contains(candidate.getControllerId());
+    }
+
+    @Override
     public boolean apply(Layer layer, SubLayer sublayer, Ability source, Game game) {
         if (layer == Layer.AbilityAddingRemovingEffects_6) {
             Player controller = game.getPlayer(source.getControllerId());

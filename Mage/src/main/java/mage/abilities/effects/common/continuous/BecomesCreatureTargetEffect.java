@@ -90,6 +90,11 @@ public class BecomesCreatureTargetEffect extends ContinuousEffectImpl {
     }
 
     @Override
+    public boolean removesAbility(Ability source, Ability candidate, Game game) {
+        return loseAllAbilities && getTargetPointer().getTargets(game, source).contains(candidate.getSourceId());
+    }
+
+    @Override
     public boolean apply(Layer layer, SubLayer sublayer, Ability source, Game game) {
         boolean result = false;
         for (UUID permanentId : getTargetPointer().getTargets(game, source)) {
@@ -236,7 +241,7 @@ public class BecomesCreatureTargetEffect extends ContinuousEffectImpl {
                 || layer == Layer.AbilityAddingRemovingEffects_6
                 || layer == Layer.ColorChangingEffects_5
                 || layer == Layer.TypeChangingEffects_4
-                || layer == Layer.TextChangingEffects_3;
+                || (loseName && layer == Layer.TextChangingEffects_3);
     }
 
     public BecomesCreatureTargetEffect withDurationRuleAtStart(boolean durationRuleAtStart) {

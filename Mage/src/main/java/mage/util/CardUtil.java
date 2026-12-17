@@ -1268,7 +1268,6 @@ public final class CardUtil {
 
         // put onto battlefield with possible counters without ETB
         game.getPermanentsEntering().put(permanent.getId(), permanent);
-        permCard.applyEnterWithCounters(permanent, source, game);
         permanent.entersBattlefield(source, game, Zone.OUTSIDE, false);
         game.addPermanent(permanent, game.getState().getNextPermanentOrderNumber());
         game.getPermanentsEntering().remove(permanent.getId());
@@ -1323,12 +1322,21 @@ public final class CardUtil {
     }
 
     /**
-     * If a card object is moved to the battlefield, object id can be different (e.g. MDFC).
+     * If a card object is moved to the battlefield, object id can be different (e.g. MDFC or transformed DFC).
      * Use this method to get the permanent object from the card object after move to battlefield.
      * Can return null if not found on the battlefield.
      */
     public static Permanent getPermanentFromCardPutToBattlefield(Card card, Game game) {
-        return game.getPermanent(CardUtil.getDefaultCardSideForBattlefield(game, card).getId());
+        if (card == null) {
+            return null;
+        }
+        for (UUID partId : CardUtil.getObjectParts(card)) {
+            Permanent permanent = game.getPermanent(partId);
+            if (permanent != null) {
+                return permanent;
+            }
+        }
+        return null;
     }
 
     public static Set<Card> getAllCardsFromPermanentLeftBattlefield(Permanent target, Game game) {
@@ -1366,6 +1374,10 @@ public final class CardUtil {
      * @return
      */
     public static String getCardNameForSameNameSearch(Card card) {
+        // A revealed set may contain no legal choice. Name searches already accept a missing name.
+        if (card == null) {
+            return null;
+        }
         // it's ok to return one name only cause NamePredicate can find same card by first name
         if (card instanceof SplitCard) {
             return ((SplitCard) card).getLeftHalfCard().getName();
@@ -1783,7 +1795,7 @@ public final class CardUtil {
         for (Card partCard : partsToCast) {
             if (manaCost != null && !partCard.isLand(game) && partCard.getSpellAbility() != null) {
                 Costs<Cost> additionalCosts = partCard.getSpellAbility().getCosts();
-                player.setCastSourceIdWithAlternateMana(partCard.getId(), manaCost, additionalCosts, MageIdentifier.Default);
+                player.setCastSourceIdWithAlternateCosts(partCard.getId(), manaCost, additionalCosts, MageIdentifier.Default);
             }
             game.getState().setValue("PlayFromNotOwnHandZone" + partCard.getId(), Boolean.TRUE);
         }

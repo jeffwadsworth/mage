@@ -1,9 +1,25 @@
 package mage.player.ai;
 
 import mage.game.Game;
+import mage.players.Player;
 
-import java.util.List;
+import java.util.UUID;
 
-public interface MCTSNodeNextAction {
-    List<MCTSNode> performNextAction(MCTSNode node, MCTSPlayer player, Game game, String fullStateValue);
+/** A replayable move. No references to the game or its players. */
+abstract class MCTSNodeNextAction {
+    final String key;
+
+    MCTSNodeNextAction(UUID actor, String decision) {
+        key = actor + "/" + decision;
+    }
+
+    String describe(Game game) {
+        return key;
+    }
+
+    abstract boolean apply(Player player, Game game);
+
+    boolean isPass() {
+        return false;
+    }
 }

@@ -84,7 +84,7 @@ public class SimulationPerformanceAITest extends CardTestPlayerBaseAI {
         addCard(Zone.BATTLEFIELD, playerB, "Balduvian Bears", totalCreatures);
 
         if (isDamageRandomCreature) {
-            runCode("damage creature", 1, PhaseStep.PRECOMBAT_MAIN, playerA, (s, player, game) -> {
+            runCode("damage creature", 1, PhaseStep.UPKEEP, playerA, (s, player, game) -> {
                 Permanent creature = game.getBattlefield().getAllPermanents().stream()
                         .filter(p -> p.getName().equals("Balduvian Bears"))
                         .findAny()
@@ -156,7 +156,7 @@ public class SimulationPerformanceAITest extends CardTestPlayerBaseAI {
         addCard(Zone.BATTLEFIELD, playerB, "Balduvian Bears", totalCreatures);
 
         if (isDamageRandomCreature) {
-            runCode("damage creature", 1, PhaseStep.PRECOMBAT_MAIN, playerA, (s, player, game) -> {
+            runCode("damage creature", 1, PhaseStep.UPKEEP, playerA, (s, player, game) -> {
                 Permanent creature = game.getBattlefield().getAllPermanents().stream()
                         .filter(p -> p.getName().equals("Balduvian Bears"))
                         .findAny()

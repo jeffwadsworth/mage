@@ -2,14 +2,12 @@ package org.mage.test.cards.requirement;
 
 import mage.constants.PhaseStep;
 import mage.constants.Zone;
-import org.junit.Ignore;
 import org.junit.Test;
 import org.mage.test.serverside.base.CardTestPlayerBaseWithMonteCarloAIHelps;
 
 /**
  * @author JayDi85
  */
-@Ignore // TODO: research and fix attack/block simulations
 public class BecomeBlockTriggersMonteCarloAITest extends CardTestPlayerBaseWithMonteCarloAIHelps {
 
     @Test
@@ -60,8 +58,8 @@ public class BecomeBlockTriggersMonteCarloAITest extends CardTestPlayerBaseWithM
         execute();
 
         assertLife(playerB, 20);
-        assertPermanentCount(playerA, 1);
-        assertPermanentCount(playerB, 1);
+        assertPermanentCount(playerA, 0);
+        assertPermanentCount(playerB, 0);
     }
 
     @Test

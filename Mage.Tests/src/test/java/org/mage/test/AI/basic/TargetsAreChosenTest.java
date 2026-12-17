@@ -105,6 +105,9 @@ public class TargetsAreChosenTest extends CardTestPlayerBaseAI {
      */
     @Test
     public void testFrostBreath2() {
+        // Force a meaningful choice: tapping the only opposing blocker
+        // lets the two five-power attackers deal exactly lethal damage.
+        setLife(playerB, 10);
         addCard(Zone.BATTLEFIELD, playerA, "Island", 3);
         // Tap up to two target creatures. Those creatures don't untap during their controller's next untap step.
         addCard(Zone.HAND, playerA, "Frost Breath"); // {2}{U}

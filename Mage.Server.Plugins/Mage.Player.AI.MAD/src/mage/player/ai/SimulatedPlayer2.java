@@ -3,21 +3,24 @@ package mage.player.ai;
 import mage.MageObject;
 import mage.abilities.Ability;
 import mage.abilities.ActivatedAbility;
-import mage.abilities.TriggeredAbility;
+import mage.abilities.Mode;
 import mage.abilities.common.PassAbility;
 import mage.abilities.costs.mana.ManaCost;
 import mage.abilities.costs.mana.ManaCostsImpl;
 import mage.abilities.costs.mana.VariableManaCost;
 import mage.abilities.effects.Effect;
+import mage.abilities.effects.common.continuous.BoostTargetEffect;
+import mage.abilities.effects.common.continuous.GainAbilityTargetEffect;
+import mage.abilities.effects.common.counter.AddCountersTargetEffect;
+import mage.constants.Zone;
+import mage.constants.Outcome;
 import mage.game.Game;
-import mage.game.combat.Combat;
-import mage.game.events.GameEvent;
 import mage.game.match.MatchPlayer;
 import mage.game.permanent.Permanent;
-import mage.game.stack.StackAbility;
 import mage.players.Player;
 import mage.players.PlayerImpl;
 import mage.target.Target;
+import mage.target.TargetAmount;
 import org.apache.log4j.Logger;
 
 import java.util.*;
@@ -30,8 +33,6 @@ import java.util.*;
 public final class SimulatedPlayer2 extends ComputerPlayer {
 
     private static final Logger logger = Logger.getLogger(SimulatedPlayer2.class);
-
-    private static final boolean AI_SIMULATE_ALL_BAD_AND_GOOD_TARGETS = false; // TODO: enable and do performance test (it's increase calculations by x2, but is it useful?)
 
     private boolean isSimulatedPlayer;
     private Player originalPlayer; // copy of the original player, source of choices/results in tests
@@ -69,8 +70,7 @@ public final class SimulatedPlayer2 extends ComputerPlayer {
      * Find all playable abilities with all possible targets (targets already selected in ability)
      */
     public List<Ability> simulatePriority(Game game) {
-        Game sim = game.createSimulationForAI();
-        List<Ability> allActions = simulateOptions(sim);
+        List<Ability> allActions = simulateOptions(game);
 
         if (logger.isTraceEnabled()) {
             for (Ability a : allActions) {
@@ -102,6 +102,10 @@ public final class SimulatedPlayer2 extends ComputerPlayer {
         List<Ability> allActions = new ArrayList<>();
         List<ActivatedAbility> playables = game.getPlayer(playerId).getPlayable(game, isSimulatedPlayer);
         for (ActivatedAbility ability : playables) {
+            // The engine also scans all hands for effects such as Sen Triplets.
+            if (!isSimulatedPlayer && game.getState().getZone(ability.getSourceId()) == Zone.HAND) {
+                continue;
+            }
             if (ability.isManaAbility()) {
                 continue;
             }
@@ -113,7 +117,54 @@ public final class SimulatedPlayer2 extends ComputerPlayer {
                 allActions.addAll(options);
             }
         }
+        // Filter after expanding options, including the untargeted fallback.
+        // Dropping the last option earlier would reintroduce the raw ability.
+        Set<UUID> opponents = game.getOpponents(playerId);
+        allActions.removeIf(play -> helpsOpponent(play, opponents, game));
         return allActions;
+    }
+
+    private static boolean helpsOpponent(Ability play, Set<UUID> opponents, Game game) {
+        if (play.getModes().getSelectedModes().isEmpty()) {
+            return helpsOpponent(play.getModes().getMode(), opponents, game);
+        }
+        for (UUID id : play.getModes().getSelectedModes()) {
+            if (helpsOpponent(play.getModes().get(id), opponents, game)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean helpsOpponent(Mode mode, Set<UUID> opponents, Game game) {
+        if (mode == null || mode.getTargets().isEmpty() || mode.getEffects().isEmpty()) {
+            return false;
+        }
+        // Generic Benefit may describe the caster (e.g. Ride Down destroys
+        // the target). Require recipient-specific effects in that case.
+        for (Effect effect : mode.getEffects()) {
+            Outcome outcome = effect.getOutcome();
+            if (!outcome.isGood() || outcome.anyTargetHasSameValue() || outcome == Outcome.Neutral
+                    || (outcome == Outcome.Benefit && !(effect instanceof BoostTargetEffect)
+                    && !(effect instanceof GainAbilityTargetEffect) && !(effect instanceof AddCountersTargetEffect))) {
+                return false;
+            }
+        }
+        for (Target target : mode.getTargets()) {
+            if (target.isNotTarget()) {
+                continue;
+            }
+            if (!target.isChosen(game)) {
+                return true;
+            }
+            for (UUID id : target.getTargets()) {
+                Permanent permanent = game.getPermanent(id);
+                if (opponents.contains(permanent == null ? id : permanent.getControllerId())) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     @Override
@@ -169,204 +220,88 @@ public final class SimulatedPlayer2 extends ComputerPlayer {
             return options;
         }
 
-        // remove invalid targets
-        // TODO: is it useless cause it already filtered before?
         options.removeIf(option -> !option.getTargets().isChosen(game));
-
-        if (AI_SIMULATE_ALL_BAD_AND_GOOD_TARGETS) {
-            return options;
-        }
-
-        // determine if all effects are bad or good
-        Iterator<Ability> iterator = options.iterator();
-        boolean bad = true;
-        boolean good = true;
-
-        // TODO: add custom outcome from ability?
+        boolean good = false;
+        boolean bad = false;
         for (Effect effect : ability.getEffects()) {
             if (effect.getOutcome().isGood()) {
-                bad = false;
+                good = true;
             } else {
-                good = false;
+                bad = true;
             }
         }
-
-        if (bad) {
-            // remove its own creatures, player itself for bad effects with one target
-            while (iterator.hasNext()) {
-                Ability ability1 = iterator.next();
-                if (ability1.getTargets().size() == 1 && ability1.getTargets().get(0).getTargets().size() == 1) {
-                    Permanent permanent = game.getPermanent(ability1.getFirstTarget());
-                    if (permanent != null && !game.getOpponents(playerId, true).contains(permanent.getControllerId())) {
-                        iterator.remove();
-                        continue;
-                    }
-                    if (ability1.getFirstTarget().equals(playerId)) {
-                        iterator.remove();
+        if (good != bad && options.size() > 1) {
+            // simulatePriority reverses this list. Try conventional targets
+            // first, but keep legal alternatives such as damaging our own
+            // creature to trigger an ability.
+            Set<UUID> opponents = game.getOpponents(playerId, true);
+            boolean beneficial = good;
+            boolean damage = ability.getEffects().stream().anyMatch(e -> e.getOutcome() == Outcome.Damage);
+            options.sort(Comparator.comparingInt((Ability option) -> {
+                int score = 0;
+                for (Target target : option.getTargets()) {
+                    for (UUID id : target.getTargets()) {
+                        Permanent permanent = game.getPermanent(id);
+                        UUID owner = permanent == null ? id : permanent.getControllerId();
+                        if (opponents.contains(owner) == beneficial) {
+                            score--;
+                        }
                     }
                 }
-            }
+                return score;
+            }).thenComparingInt(option -> damage ? damageOrder(game, option, opponents) : 0)
+                    .thenComparingInt(option -> beneficial && option.getTargets().size() == 1
+                    && option.getTargets().get(0) instanceof TargetAmount
+                    ? option.getTargets().get(0).getTargets().size() : 0));
         }
-        if (good) {
-            // remove opponent creatures and opponent for only good effects with one target
-            while (iterator.hasNext()) {
-                Ability ability1 = iterator.next();
-                if (ability1.getTargets().size() == 1 && ability1.getTargets().get(0).getTargets().size() == 1) {
-                    Permanent permanent = game.getPermanent(ability1.getFirstTarget());
-                    if (permanent != null && game.getOpponents(playerId, true).contains(permanent.getControllerId())) {
-                        iterator.remove();
-                        continue;
-                    }
-                    if (game.getOpponents(playerId, true).contains(ability1.getFirstTarget())) {
-                        iterator.remove();
-                    }
-                }
-            }
-        }
-
         return options;
     }
 
-    public List<Combat> addAttackers(Game game) {
-        Map<Integer, Combat> engagements = new HashMap<>();
-        //useful only for two player games - will only attack first opponent
-        UUID defenderId = game.getOpponents(playerId, true).iterator().next();
-        List<Permanent> attackersList = super.getAvailableAttackers(defenderId, game);
-        //use binary digits to calculate powerset of attackers
-        int powerElements = (int) Math.pow(2, attackersList.size());
-        StringBuilder binary = new StringBuilder();
-        for (int i = powerElements - 1; i >= 0; i--) {
-            Game sim = game.createSimulationForAI();
-            binary.setLength(0);
-            binary.append(Integer.toBinaryString(i));
-            while (binary.length() < attackersList.size()) {
-                binary.insert(0, '0');
+    // Wide damage splits can exceed the clock before the first iteration
+    // completes. Try lethal, then efficient removals and spare face damage.
+    // The actual game simulation still decides prevention and triggers.
+    private static int damageOrder(Game game, Ability option, Set<UUID> opponents) {
+        int score = 0;
+        for (Target target : option.getTargets()) {
+            if (!(target instanceof TargetAmount)) {
+                continue;
             }
-            for (int j = 0; j < attackersList.size(); j++) {
-                if (binary.charAt(j) == '1') {
-                    int bookmark = sim.bookmarkState();
-                    setStoredBookmark(bookmark); // makes it possible to UNDO a declared attacker with costs from e.g. Propaganda
-                    if (!sim.getCombat().declareAttacker(attackersList.get(j).getId(), defenderId, playerId, sim)) {
-                        sim.undo(playerId);
-                    } else {
-                        sim.removeBookmark(bookmark);
-                        resetStoredBookmark(sim);
-                    }
+            for (UUID id : target.getTargets()) {
+                int amount = target.getTargetAmount(id);
+                Permanent creature = game.getPermanent(id);
+                if (opponents.contains(id)) {
+                    score += amount >= game.getPlayer(id).getLife() ? 10000 : amount;
+                } else if (creature != null && creature.isCreature(game)
+                        && opponents.contains(creature.getControllerId())
+                        && amount >= creature.getToughness().getValue() - creature.getDamage()) {
+                    score += 100;
                 }
             }
-            if (engagements.put(sim.getCombat().getValue().hashCode(), sim.getCombat()) != null) {
-                logger.debug("simulating -- found redundant attack combination");
-            } else {
-                logger.debug("simulating -- attack:" + sim.getCombat().getGroups().size());
-            }
         }
-        List list = new ArrayList<>(engagements.values());
-        Collections.sort(list, new Comparator<Combat>() {
-            @Override
-            public int compare(Combat o1, Combat o2) {
-                return Integer.valueOf(o2.getGroups().size()).compareTo(o1.getGroups().size());
-            }
-        });
-        return list;
-    }
-
-    public List<Combat> addBlockers(Game game) {
-        Map<Integer, Combat> engagements = new HashMap<>();
-        int numGroups = game.getCombat().getGroups().size();
-        if (numGroups == 0) {
-            return Collections.emptyList();
-        }
-
-        //add a node with no blockers
-        Game sim = game.createSimulationForAI();
-        engagements.put(sim.getCombat().getValue().hashCode(), sim.getCombat());
-        sim.fireEvent(GameEvent.getEvent(GameEvent.EventType.DECLARED_BLOCKERS, playerId, playerId));
-
-        List<Permanent> blockers = getAvailableBlockers(game);
-        addBlocker(game, blockers, engagements);
-
-        return new ArrayList<>(engagements.values());
-    }
-
-    protected void addBlocker(Game game, List<Permanent> blockers, Map<Integer, Combat> engagements) {
-        if (blockers.isEmpty()) {
-            return;
-        }
-        int numGroups = game.getCombat().getGroups().size();
-        //try to block each attacker with each potential blocker
-        Permanent blocker = blockers.get(0);
-        logger.debug("simulating -- block:" + blocker);
-        List<Permanent> remaining = remove(blockers, blocker);
-        for (int i = 0; i < numGroups; i++) {
-            if (game.getCombat().getGroups().get(i).canBlock(blocker, game)) {
-                Game sim = game.createSimulationForAI();
-                sim.getCombat().getGroups().get(i).addBlocker(blocker.getId(), playerId, sim);
-                if (engagements.put(sim.getCombat().getValue().hashCode(), sim.getCombat()) != null) {
-                    logger.debug("simulating -- found redundant block combination");
-                }
-                addBlocker(sim, remaining, engagements);  // and recurse minus the used blocker
-            }
-        }
-        addBlocker(game, remaining, engagements);
+        return score;
     }
 
     @Override
-    public boolean triggerAbility(TriggeredAbility source, Game game) {
-        Ability ability = source.copy();
-        List<Ability> options = getPlayableOptions(ability, game);
-        if (options.isEmpty()) {
-            // no options - activate as is
-            logger.debug("simulating -- triggered ability:" + ability);
-            game.getStack().push(game, new StackAbility(ability, playerId));
-            if (ability.activate(game, false) && ability.isUsesStack()) {
-                game.fireEvent(new GameEvent(GameEvent.EventType.TRIGGERED_ABILITY, ability.getId(), ability, ability.getControllerId()));
-            }
-            game.applyEffects();
-            game.getPlayers().resetPassed();
-        } else {
-            // many options - activate and add to sims tree
-            // TODO: AI run all sims, but do not use best option for triggers yet
-            SimulationNode2 parent = (SimulationNode2) game.getCustomData();
-            int depth = parent.getDepth() - 1;
-            if (depth == 0) {
-                return true;
-            }
-            logger.debug("simulating -- triggered ability - adding children:" + options.size());
-            for (Ability option : options) {
-                addAbilityNode(parent, option, depth, game);
-            }
+    public void selectAttackers(Game game, UUID actor) {
+        if (game.getCustomData() instanceof MadTurnSearch) {
+            ((MadTurnSearch) game.getCustomData()).request(game, actor, true);
         }
-        return true;
     }
 
-    protected void addAbilityNode(SimulationNode2 parent, Ability ability, int depth, Game game) {
-        Game sim = game.createSimulationForAI();
-        sim.getStack().push(sim, new StackAbility(ability, playerId));
-        if (ability.activate(sim, false) && ability.isUsesStack()) {
-            sim.fireEvent(new GameEvent(GameEvent.EventType.TRIGGERED_ABILITY, ability.getId(), ability, ability.getControllerId()));
+    @Override
+    public void selectBlockers(Ability source, Game game, UUID actor) {
+        if (game.getCustomData() instanceof MadTurnSearch) {
+            ((MadTurnSearch) game.getCustomData()).request(game, actor, false);
         }
-        sim.applyEffects();
-        SimulationNode2 newNode = new SimulationNode2(parent, sim, depth, playerId);
-        logger.debug("simulating -- node #:" + SimulationNode2.getCount() + " triggered ability option");
-        for (Target target : ability.getTargets()) {
-            for (UUID targetId : target.getTargets()) {
-                newNode.getTargets().add(targetId); // save for info only (real targets in newNode.game.stack already)
-            }
-        }
-        parent.children.add(newNode);
     }
 
     @Override
     public boolean priority(Game game) {
-        // simulated player do nothing - it must pass until stack resolve to see final game score after action apply
-
-        // it's a workaround for Karn Liberated restart ability (see CommandersGameRestartTest)
-        // reason: restarted game is broken (miss clear code of some game/player data?) and ai can't simulate it
-        // so game is freezes on non empty stack (last part of karn's restart ability)
-        if (game.getStack().isEmpty()) {
-            game.pause();
+        if (game.getCustomData() instanceof MadTurnSearch) {
+            ((MadTurnSearch) game.getCustomData()).priority(game, playerId);
+        } else {
+            pass(game);
         }
-        pass(game);
         return false;
     }
 

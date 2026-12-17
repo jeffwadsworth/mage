@@ -57,6 +57,8 @@ public class TestFrameworkCanPlayAITest extends CardTestPlayerBaseWithAIHelps {
     @Test
     public void test_AI_PlayOnePriority_WithChoicesOnCast() {
         // 1/1
+        // The pump must have a payoff for MAD to discard a card.
+        setLife(playerB, 2);
         // {2}{W}, Discard a card: Aven Trooper gets +1/+2 until end of turn.
         addCard(Zone.BATTLEFIELD, playerA, "Aven Trooper", 1);
         addCard(Zone.BATTLEFIELD, playerA, "Plains", 3);

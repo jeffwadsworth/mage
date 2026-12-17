@@ -9,7 +9,6 @@ import mage.game.events.GameEvent;
 import mage.game.permanent.Permanent;
 import mage.game.stack.StackObject;
 import org.junit.Assert;
-import org.junit.Ignore;
 import org.junit.Test;
 import org.mage.test.serverside.base.CardTestPlayerBaseAI;
 
@@ -69,7 +68,6 @@ public class PreventRepeatedActionsTest extends CardTestPlayerBaseAI {
     }
 
     @Test
-    @Ignore // TODO: enable after repeated actions fix, see #10197
     public void test_BasaltMonolith_2() {
         // workaround to collect all activated/cast abilities
         // AI logs also help to find a problem: SELECTED ACTION for PlayerA: {3}: Untap {this}.
@@ -90,6 +88,20 @@ public class PreventRepeatedActionsTest extends CardTestPlayerBaseAI {
 
         assertPermanentCount(playerA, "Aesthir Glider", 1);
         Assert.assertEquals("AI must use only cast ability", "[Cast Aesthir Glider]", usedStats.toString());
+    }
+
+    @Test
+    public void skipIdleRegenerationAndManaCycles() {
+        List<String> actions = new ArrayList<>();
+        addCustomCardWithAbility("stats", playerA, new CollectUsedAbilitiesStats(actions));
+        addCard(Zone.BATTLEFIELD, playerA, "Swamp", 2);
+        addCard(Zone.BATTLEFIELD, playerA, "Drudge Skeletons");
+        addCard(Zone.BATTLEFIELD, playerA, "Basalt Monolith", 2);
+        setStopAt(1, PhaseStep.END_TURN);
+        execute();
+        Assert.assertTrue(actions.toString(), actions.isEmpty());
+        assertTappedCount("Swamp", false, 2);
+        assertTappedCount("Basalt Monolith", false, 2);
     }
 
     /**

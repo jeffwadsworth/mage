@@ -1,0 +1,948 @@
+package mage.player.ai;
+
+import mage.abilities.Ability;
+import mage.abilities.ActivatedAbility;
+import mage.abilities.StaticAbility;
+import mage.abilities.ActivatedAbilityImpl;
+import mage.abilities.effects.ContinuousEffect;
+import mage.abilities.effects.Effect;
+import mage.abilities.effects.common.continuous.BoostSourceEffect;
+import mage.abilities.effects.common.continuous.BoostTargetEffect;
+import mage.constants.Duration;
+import mage.constants.TimingRule;
+import mage.constants.Zone;
+import mage.cards.Card;
+import mage.abilities.common.PassAbility;
+import mage.constants.PhaseStep;
+import mage.abilities.effects.RestrictionEffect;
+import mage.game.Game;
+import mage.game.combat.CombatGroup;
+import mage.game.permanent.Permanent;
+import mage.player.ai.score.ArtificialScoringSystem;
+import mage.player.ai.score.GameStateEvaluator2;
+import mage.players.Player;
+import mage.target.Target;
+
+import java.util.*;
+
+/**
+ * One search per live decision. Mandatory events, priority order, stack
+ * resolution and cleanup belong to the engine. Pause only where a player
+ * has a choice, then resume a private copy for each alternative.
+ */
+final class MadTurnSearch {
+    private final UUID perspective;
+    private final long deadline;
+    private int remaining;
+    private final int width;
+    private StrategicPlan strategy;
+    private int firstTurn;
+    private int iteration;
+    private boolean horizon;
+    private String continuation;
+    private int depthLeft;
+    private int priorities;
+    private Decision pending;
+    private boolean deeper;
+    private boolean interrupted;
+    private boolean completedDepth;
+    private Integer rootPass;
+    private final Set<String> path = new HashSet<>();
+    private volatile Result published;
+    private List<Result> ranking;
+
+    void enableAnalysis() {
+        ranking = new ArrayList<>();
+    }
+
+    private void publish(Result best) {
+        if (ranking != null) {
+            List<Result> sorted = new ArrayList<>(ranking);
+            sorted.sort(Comparator.comparingInt((Result r) -> r.value).reversed());
+            List<Result> top = new ArrayList<>();
+            for (Result candidate : sorted) {
+                if (candidate.play != best.play || candidate.plan != best.plan) {
+                    top.add(candidate);
+                    if (top.size() == 4) {
+                        break;
+                    }
+                }
+            }
+            // Publish a fresh snapshot. A timeout may leave the worker running.
+            Result snapshot = new Result(best.play, best.plan, best.value);
+            snapshot.line = best.line;
+            best = snapshot;
+            best.alternatives = top;
+        }
+        best.depth = iteration;
+        for (Result move : best.alternatives) {
+            move.depth = iteration;
+        }
+        published = best;
+    }
+    // Scores from other windows are estimates only. Never execute cached
+    // actions or treat a summary match as proof that two states are equal.
+    private final Map<String, Integer> estimates = new LinkedHashMap<>();
+    private final Map<String, Integer> completed = new LinkedHashMap<>();
+    private boolean race;
+    private int scoreHits;
+
+    int scoreHits() {
+        return scoreHits;
+    }
+    private final Map<String, String> preferred;
+    private boolean checkDefense;
+    private boolean preview;
+    private boolean counterattack;
+    private boolean combatFinished;
+
+    void loadScores(Map<String, Integer> history) {
+        estimates.putAll(history);
+    }
+
+    void saveScores(Map<String, Integer> history) {
+        for (Map.Entry<String, Integer> entry : completed.entrySet()) {
+            history.remove(entry.getKey());
+            history.put(entry.getKey(), entry.getValue());
+        }
+        while (history.size() > 128) {
+            history.remove(history.keySet().iterator().next());
+        }
+    }
+
+    void saveHints(Map<String, String> hints) {
+        // Only keep move identifiers, never a reference to the simulated game.
+        hints.clear();
+        int skip = preferred.size() - 128;
+        for (Map.Entry<String, String> entry : preferred.entrySet()) {
+            if (skip-- <= 0) {
+                hints.put(entry.getKey(), entry.getValue());
+            }
+        }
+    }
+
+    MadTurnSearch(UUID perspective, int nodes, long deadline, boolean combat, Map<String, String> hints) {
+        this.perspective = perspective;
+        remaining = nodes;
+        width = combat ? 128 : 16;
+        this.deadline = deadline;
+        preferred = new LinkedHashMap<>(hints);
+    }
+
+    static final class Result {
+        final Ability play;
+        final Map<UUID, List<UUID>> plan;
+        final int value;
+        int depth;
+        String line;
+        List<Result> alternatives = Collections.emptyList();
+
+        Result(Ability play, Map<UUID, List<UUID>> plan, int value) {
+            this.play = play;
+            this.plan = plan;
+            this.value = value;
+        }
+
+        String key() {
+            if (play == null) {
+                return plan.toString();
+            }
+            // Each synthetic pass has a fresh mode UUID.
+            if (play instanceof PassAbility) {
+                return "pass";
+            }
+            StringBuilder key = new StringBuilder().append(play.getSourceId()).append('/').append(play)
+                    .append(play.getModes().getSelectedModes()).append(play.getManaCostsToPay());
+            for (Target target : play.getTargets()) {
+                for (UUID id : target.getTargets()) {
+                    key.append('/').append(id).append('=').append(target.getTargetAmount(id));
+                }
+            }
+            return key.toString();
+        }
+    }
+
+    private static final class Decision {
+        final UUID actor;
+        final boolean attack;
+        final List<Ability> plays;
+
+        Decision(UUID actor, boolean attack, List<Ability> plays) {
+            this.actor = actor;
+            this.attack = attack;
+            this.plays = plays;
+        }
+    }
+
+    Result best() {
+        return published;
+    }
+
+    void search(Game initial, Boolean attack, int maxDepth) {
+        Game game = prepare(initial);
+        strategy = ((ComputerPlayer) game.getPlayer(perspective)).getStrategy();
+        firstTurn = game.getTurnNum();
+        if (strategy != null && strategy.turns > 1) {
+            for (Player player : game.getPlayers().values()) {
+                StrategicPlan.sampleHidden(perspective, player, game);
+            }
+        }
+        checkDefense = Boolean.TRUE.equals(attack) && game.getPlayers().size() == 2
+                && perspective.equals(game.getActivePlayerId());
+        race = checkDefense && crowded(game) && game.getPlayers().values().stream().allMatch(p ->
+                game.getBattlefield().getAllActivePermanents(p.getId()).stream()
+                        .filter(c -> c.isCreature(game) && c.getPower().getValue() > 0).limit(3).count() == 3);
+        List<Ability> plays = attack == null ? options(game, perspective) : null;
+        if (plays != null) {
+            plays.removeIf(play -> TemporaryCombatTrick.hold(game, play));
+        }
+        if (plays != null && plays.size() == 1 && plays.get(0) instanceof PassAbility) {
+            return;
+        }
+        if (attack != null && plans(game, perspective, attack).size() == 1) {
+            return; // No creature can make a declaration.
+        }
+        Decision root = new Decision(perspective, Boolean.TRUE.equals(attack), plays);
+        // Depth counts voluntary actions, never passes or phase changes.
+        for (int depth = 0; depth <= maxDepth && !exhausted(); depth++) {
+            // On a crowded battlefield, finish a small but diverse set of
+            // lines before expanding the lists. Keep its result on timeout.
+            iteration = depth;
+            preview = attack != null && depth == 0 && crowded(game);
+            deeper = preview;
+            if (ranking != null) {
+                ranking.clear();
+            }
+            Result result = choose(game, root, depth, Integer.MIN_VALUE, Integer.MAX_VALUE, true);
+            if (interrupted || result == null) {
+                break;
+            }
+            publish(result);
+            completedDepth = true;
+            if (!deeper) {
+                break;
+            }
+        }
+    }
+
+    private List<Ability> options(Game game, UUID actor) {
+        List<Ability> plays = ((SimulatedPlayer2) game.getPlayer(actor)).simulatePriority(game);
+        plays.removeIf(a -> !(a instanceof ActivatedAbility) || a instanceof StaticAbility);
+        ComputerPlayer6.optimize(game, plays);
+        UUID intended = ((ComputerPlayer) game.getPlayer(actor)).intendedCard();
+        if (intended != null) {
+            plays.sort(Comparator.comparingInt(a -> a instanceof PassAbility ? 0
+                    : intended.equals(a.getSourceId()) ? 1 : 2));
+        }
+        return plays;
+    }
+
+    void request(Game game, UUID actor, boolean attack) {
+        pending = new Decision(actor, attack, null);
+        game.pause();
+    }
+
+    void priority(Game game, UUID actor) {
+        if (strategy != null && !counterattack && game.getTurnNum() - firstTurn >= strategy.turns) {
+            horizon = true;
+            game.pause();
+            return;
+        }
+        if (counterattack && !race && (game.getTurnStepType() == PhaseStep.POSTCOMBAT_MAIN
+                || game.getTurnStepType() == PhaseStep.END_TURN)) {
+            combatFinished = true;
+            game.pause();
+            return;
+        }
+        if (++priorities > 256 || exhausted()) {
+            interrupted = true;
+            game.pause();
+            return;
+        }
+        if (depthLeft <= 0) {
+            if (!counterattack) {
+                deeper = true;
+            }
+        } else {
+            List<Ability> plays = options(game, actor);
+            if (plays.size() > 1) {
+                pending = new Decision(actor, false, plays);
+                game.pause();
+                return;
+            }
+        }
+        game.getPlayer(actor).pass(game);
+    }
+
+    private Integer finish(Game game, int depth, int alpha, int beta) {
+        pending = null;
+        combatFinished = false;
+        priorities = 0;
+        depthLeft = depth;
+        // Keep the passed flags. Only taking an action or resolving the stack
+        // reopens priority for players who have already passed.
+        int errors = game.getTotalErrorsCount();
+        horizon = false;
+        if (strategy != null && strategy.turns > 1 && !counterattack && iteration > 0) {
+            // Use the engine's turn transition, including draws, extra turns and delayed effects.
+            // Keep iteration zero as a complete current-turn fallback on timeout.
+            game.pause();
+            game.resume();
+        } else {
+            game.getTurn().resumePlay(game, true);
+        }
+        if (game.getTotalErrorsCount() != errors) {
+            return null;
+        }
+        String note = strategy == null || ranking == null ? null
+                : ((ComputerPlayer) game.getPlayer(perspective)).takeChoiceNote();
+        Integer value;
+        if (pending != null) {
+            Result result = choose(game, pending, depth, alpha, beta, false);
+            value = result == null ? null : result.value;
+            continuation = result == null ? null : result.line;
+        } else {
+            value = scoreLeaf(game);
+            continuation = null;
+        }
+        if (note != null) {
+            continuation = note + (continuation == null ? "" : " -> " + continuation);
+        }
+        return value;
+    }
+
+    private Integer scoreLeaf(Game game) {
+        if (game.isPaused() && !combatFinished && !horizon) {
+            return null;
+        }
+        if (counterattack && !race && !game.checkIfGameIsOver()) {
+            return 0; // any surviving defense refutes forced lethal
+        }
+        int score = evaluate(game, perspective);
+        if (strategy != null && !game.checkIfGameIsOver()) {
+            score += strategy.potential(game, game.getPlayer(perspective));
+            if (horizon) {
+                return score;
+            }
+        }
+        if (counterattack || !checkDefense || game.checkIfGameIsOver() || exhausted()) {
+            return score;
+        }
+        UUID opponent = game.getOpponents(perspective, true).stream().findFirst().orElse(null);
+        if (opponent == null || game.getState().isExtraTurn()
+                || game.getBattlefield().getAllActivePermanents(opponent).stream().noneMatch(p -> p.isCreature(game))) {
+            return score;
+        }
+
+        // In a standoff, compare trades and pressure after the opponent's
+        // whole reply, including end-step effects. Outside standoffs a
+        // survival test is sufficient. Neither player casts future draws.
+        Game reply = copy(game);
+        if (reply.getState().getTurnMods().useNextExtraTurn() != null) {
+            return score;
+        }
+        for (Player player : reply.getPlayers().values()) {
+            player.endOfTurn(reply);
+        }
+        reply.getState().resetWatchers();
+        reply.getState().cleanupPermanentCostsTags(reply);
+        reply.getState().setTurnNum(reply.getTurnNum() + 1);
+        reply.getState().setPlayerByOrderId(opponent);
+        reply.getState().setActivePlayerId(opponent);
+        pending = null;
+        priorities = 0;
+        depthLeft = 0;
+        counterattack = true;
+        try {
+            // Search public combat declarations, passing optional priority.
+            // The engine handles untap, attack restrictions, damage and triggers.
+            if (reply.getTurn().play(reply, reply.getPlayer(opponent))) {
+                return score;
+            }
+            Integer value;
+            if (pending != null) {
+                Result result = choose(reply, pending, 0, GameStateEvaluator2.LOSE_GAME_SCORE,
+                        race ? GameStateEvaluator2.WIN_GAME_SCORE : GameStateEvaluator2.LOSE_GAME_SCORE + 1, false);
+                value = result == null ? null : result.value;
+            } else {
+                value = scoreLeaf(reply);
+            }
+            // Only the full window distinguishes surviving lines.
+            if (value == null) {
+                return score;
+            }
+            if (value == GameStateEvaluator2.LOSE_GAME_SCORE) {
+                return value;
+            }
+            if (race) {
+                // Discount the less certain second turn. A projected win
+                // should never outrank winning right now.
+                return score + (value - score) / 2;
+            }
+            return score;
+        } finally {
+            counterattack = false;
+            combatFinished = false;
+        }
+    }
+
+    private String position(Game game, Decision decision) {
+        StringBuilder key = new StringBuilder(game.getState().getValue(true, game));
+        key.append(game.getTurnNum()).append("/").append(game.getState().getStepNum());
+        for (Permanent permanent : game.getBattlefield().getAllPermanents()) {
+            key.append(permanent.getId()).append(permanent.hasSummoningSickness());
+        }
+        key.append(decision.actor).append(decision.plays == null ? decision.attack ? "attack" : "block" : "priority");
+        for (Player player : game.getPlayers().values()) {
+            key.append(player.getManaPool()).append('/').append(player.getLandsPlayed());
+        }
+        return key.toString();
+    }
+
+    private Result choose(Game game, Decision decision, int depth, int alpha, int beta, boolean root) {
+        if (decision.plays == null || counterattack || depth == 0 || !decision.actor.equals(perspective)) {
+            return expand(game, decision, depth, alpha, beta, root);
+        }
+        // A simulated continuation can become a later live priority window.
+        // Include the freshly generated choices, modes, targets and mana.
+        StringBuilder signature = new StringBuilder(position(game, decision)).append('/').append(depth);
+        for (Ability play : decision.plays) {
+            signature.append('|').append(new Result(play, null, 0).key());
+        }
+        String key = signature.toString();
+        Integer estimate = estimates.get(key);
+        Result result = null;
+        if (estimate != null && estimate > alpha && estimate < beta) {
+            scoreHits++;
+            // Aspiration search. Failures are bounds, never decisions. Restore
+            // the pass comparison before retrying with the original window.
+            int low = Math.max(alpha, estimate - 150);
+            int high = Math.min(beta, estimate + 150);
+            Integer savedPass = rootPass;
+            result = expand(game, decision, depth, low, high, root);
+            if (interrupted) {
+                return null;
+            }
+            if (result == null || result.value <= low || result.value >= high) {
+                rootPass = savedPass;
+                result = null;
+            }
+        }
+        if (result == null) {
+            result = expand(game, decision, depth, alpha, beta, root);
+        }
+        if (result != null && !interrupted && result.value > alpha && result.value < beta) {
+            completed.put(key, result.value);
+        }
+        return result;
+    }
+
+    private Result expand(Game game, Decision decision, int depth, int alpha, int beta, boolean root) {
+        if (exhausted()) {
+            interrupted = true;
+            return null;
+        }
+        UUID actor = decision.actor;
+        boolean maximize = actor.equals(perspective);
+        List<Result> moves = new ArrayList<>();
+        if (decision.plays == null) {
+            for (Map<UUID, List<UUID>> plan : plans(game, actor, decision.attack)) {
+                moves.add(new Result(null, plan, 0));
+            }
+        } else {
+            for (Ability play : decision.plays) {
+                moves.add(new Result(play, null, 0));
+            }
+        }
+        String position = position(game, decision);
+        if (!path.add(position)) {
+            // The same player reached the same decision without progress.
+            // Stop the cycle by passing, not by scoring the unresolved stack.
+            if (decision.plays == null) {
+                return null;
+            }
+            Game sim = copy(game);
+            sim.getState().resume();
+            sim.getPlayer(actor).pass(sim);
+            Integer value = finish(sim, depth, alpha, beta);
+            return value == null ? null : new Result(new PassAbility(), null, value);
+        }
+        String hint = preferred.get(position);
+        // Always establish the live pass baseline before publishing a play.
+        // A cached action may be obsolete or the search may time out.
+        if (hint != null) {
+            int first = root && decision.plays != null ? 1 : 0;
+            for (int i = first; i < moves.size(); i++) {
+                if (hint.equals(moves.get(i).key())) {
+                    moves.add(first, moves.remove(i));
+                    break;
+                }
+            }
+        }
+        Integer previousPass = rootPass;
+        Result best = null;
+        for (Result move : moves) {
+            if (exhausted() || interrupted) {
+                interrupted = true;
+                break;
+            }
+            remaining--;
+            Game sim = copy(game);
+            sim.getState().resume();
+            int nextDepth = depth;
+            if (move.play == null) {
+                if (!apply(sim, actor, decision.attack, move.plan) || !legal(sim, actor, decision.attack)) {
+                    continue;
+                }
+            } else if (move.play instanceof PassAbility) {
+                sim.getPlayer(actor).pass(sim);
+            } else {
+                if (!ComputerPlayer6.perform(sim, sim.getPlayer(actor), move.play.copy())) {
+                    continue;
+                }
+                sim.getState().handleSimultaneousEvent(sim);
+                sim.applyEffects();
+                nextDepth = Math.max(0, depth - 1);
+            }
+            // A fail-low bound equal to the incumbent is insufficient to
+            // replace it on a tie. Search one point below it at the root.
+            int lower = root && alpha > Integer.MIN_VALUE ? alpha - 1 : alpha;
+            Integer value = finish(sim, nextDepth, lower, beta);
+            if (value == null || interrupted) {
+                continue;
+            }
+            if (root && move.play != null && Math.abs(value) < GameStateEvaluator2.WIN_GAME_SCORE
+                    && prematurePump(game, move.play)) {
+                // Spending an instant before seeing blocks exposes it to
+                // removal. Require more than three points of chip damage.
+                value -= 1600;
+            }
+            boolean winning = value == (maximize ? GameStateEvaluator2.WIN_GAME_SCORE : GameStateEvaluator2.LOSE_GAME_SCORE);
+            if (root && move.play instanceof PassAbility) {
+                rootPass = value;
+            }
+            // A deeper pass may postpone the same sequence until later.
+            // Compare with passing on the same remaining action budget
+            // (one less), or retain an already proven first move.
+            boolean main = game.getTurnStepType() == PhaseStep.PRECOMBAT_MAIN
+                    || game.getTurnStepType() == PhaseStep.POSTCOMBAT_MAIN;
+            boolean provenPlay = root && completedDepth && (main || winning)
+                    && value != GameStateEvaluator2.LOSE_GAME_SCORE
+                    && move.play != null && best != null && best.play instanceof PassAbility
+                    && ((previousPass != null && value > previousPass)
+                    || (published != null && published.value <= value && move.key().equals(published.key())));
+            if (root && ranking != null) {
+                ranking.add(new Result(move.play, move.plan, value));
+            }
+            if (best == null || (maximize ? value > best.value : value < best.value)
+                    || (value == best.value && (provenPlay || move.play instanceof PassAbility))) {
+                best = new Result(move.play, move.plan, value);
+                if (strategy != null && ranking != null) {
+                    best.line = continuation;
+                    if (!root && maximize && move.play != null && !(move.play instanceof PassAbility)) {
+                        best.line = AiAnalysis.name(game, move.play.getSourceId())
+                                + (continuation == null ? "" : " -> " + continuation);
+                    }
+                }
+            }
+            if (root && !completedDepth) {
+                publish(best);
+            }
+            if (maximize) {
+                alpha = Math.max(alpha, value);
+            } else {
+                beta = Math.min(beta, value);
+            }
+            if (alpha >= beta || (winning && !(move.play instanceof PassAbility))) {
+                break;
+            }
+        }
+        if (best != null && !interrupted) {
+            preferred.remove(position);
+            preferred.put(position, best.key());
+        }
+        path.remove(position);
+        return best;
+    }
+
+    static boolean prematurePump(Game game, Ability play) {
+        if (!game.getStack().isEmpty() || !(play instanceof ActivatedAbilityImpl)
+                || ((ActivatedAbilityImpl) play).getTiming() != TimingRule.INSTANT
+                || play.getEffects().isEmpty()) {
+            return false;
+        }
+        switch (game.getTurnStepType()) {
+            case UPKEEP:
+            case DRAW:
+            case PRECOMBAT_MAIN:
+            case BEGIN_COMBAT:
+            case DECLARE_ATTACKERS:
+                break;
+            default:
+                return false;
+        }
+        for (Effect effect : play.getEffects()) {
+            if (!(effect instanceof BoostSourceEffect || effect instanceof BoostTargetEffect)
+                    || ((ContinuousEffect) effect).getDuration() != Duration.EndOfTurn
+                    || !effect.getOutcome().isGood()) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static int evaluate(Game game, UUID player) {
+        int score = GameStateEvaluator2.evaluate(player, game, false).getTotalScore();
+        if (game.checkIfGameIsOver()) {
+            return score;
+        }
+        // Preserve board presence when both players are healthy. At low life
+        // the evaluator's steep survival curve takes precedence.
+        for (Player current : game.getPlayers().values()) {
+            int reserve = Math.max(0, Math.min(20, current.getLife()) - 10);
+            // Preserve future options. Only look at our own cards. Count
+            // available sources, not floating mana that expires at cleanup.
+            int cards = current.getHand().size();
+            // The first two cards restore options. With a stocked hand,
+            // the marginal value drops, especially for life-paid draws.
+            int adjustment = -100 * reserve + 45 * cards + 60 * Math.min(2, cards);
+            int available = 0;
+            for (Permanent permanent : game.getBattlefield().getAllActivePermanents(current.getId())) {
+                if (permanent.isTapped()) {
+                    adjustment += permanent.isCreature(game) ? -80 : ArtificialScoringSystem.getTappedScore(game, permanent);
+                } else if (available < 3 && (!permanent.isCreature(game) || !permanent.hasSummoningSickness())
+                        && !permanent.getAbilities(game).getActivatedManaAbilities(Zone.BATTLEFIELD).isEmpty()) {
+                    available++;
+                }
+            }
+            adjustment += 6 * available;
+            if (current.getId().equals(player)) {
+                for (Card card : current.getHand().getCards(game)) {
+                    if (card.isInstant(game) && card.getManaCost().manaValue() <= available) {
+                        adjustment += 10;
+                        break;
+                    }
+                }
+            }
+            score += current.getId().equals(player) ? adjustment : -adjustment;
+        }
+        return score;
+    }
+
+    private boolean exhausted() {
+        return remaining <= 0 || timedOut();
+    }
+
+    private boolean timedOut() {
+        return Thread.currentThread().isInterrupted() || System.nanoTime() - deadline >= 0;
+    }
+
+    private Game copy(Game game) {
+        Game sim = game.createSimulationForAI();
+        sim.setGameOptions(game.getOptions().copy());
+        sim.setCustomData(this);
+        return sim;
+    }
+
+    private Game prepare(Game sim) {
+        sim.getOptions().stopOnTurn = null;
+        sim.setCustomData(this);
+        for (Player player : sim.getPlayers().values()) {
+            if (!(player instanceof SimulatedPlayer2)) {
+                sim.getState().getPlayers().put(player.getId(), new SimulatedPlayer2(player, perspective.equals(player.getId())));
+            }
+        }
+        return sim;
+    }
+
+    private static boolean legal(Game game, UUID actor, boolean attack) {
+        Player player = game.getPlayer(actor);
+        if (!attack) {
+            return game.getCombat().checkBlockRestrictions(player, game)
+                    && game.getCombat().checkBlockRequirementsAfter(player, player, game)
+                    && game.getCombat().checkBlockRestrictionsAfter(player, player, game);
+        }
+        Set<UUID> attackers = game.getCombat().getAttackers();
+        for (UUID id : attackers) {
+            Permanent creature = game.getPermanent(id);
+            for (Map.Entry<RestrictionEffect, Set<Ability>> entry :
+                    game.getContinuousEffects().getApplicableRestrictionEffects(creature, game).entrySet()) {
+                for (Ability source : entry.getValue()) {
+                    if (!entry.getKey().canAttackCheckAfter(attackers.size(), source, game, true)) {
+                        return false;
+                    }
+                }
+            }
+        }
+        return true;
+    }
+
+    static boolean apply(Game game, UUID actor, boolean attack, Map<UUID, List<UUID>> plan) {
+        Player player = game.getPlayer(actor);
+        for (Map.Entry<UUID, List<UUID>> assignment : plan.entrySet()) {
+            UUID creature = assignment.getKey();
+            for (UUID target : assignment.getValue()) {
+                if (attack) {
+                    player.declareAttacker(creature, target, game, false);
+                    if (!target.equals(game.getCombat().getDefenderId(creature))) {
+                        return false;
+                    }
+                } else {
+                    player.declareBlocker(actor, creature, target, game, false);
+                    if (!game.getCombat().findGroup(target).getBlockers().contains(creature)) {
+                        return false;
+                    }
+                }
+            }
+        }
+        return true;
+    }
+
+    private List<Map<UUID, List<UUID>>> plans(Game game, UUID actor, boolean attack) {
+        Player player = game.getPlayer(actor);
+        Map<UUID, List<UUID>> options = new LinkedHashMap<>();
+        if (attack) {
+            for (UUID defender : game.getCombat().getDefenders()) {
+                for (Permanent creature : player.getAvailableAttackers(defender, game)) {
+                    if (!creature.isAttacking()) {
+                        options.computeIfAbsent(creature.getId(), id -> new ArrayList<>()).add(defender);
+                    }
+                }
+            }
+        } else {
+            for (Permanent blocker : player.getAvailableBlockers(game)) {
+                for (CombatGroup group : game.getCombat().getGroups()) {
+                    if (actor.equals(group.getDefendingPlayerId()) && !group.getAttackers().isEmpty()
+                            && !group.getBlockers().contains(blocker.getId()) && group.canBlock(blocker, game)) {
+                        options.computeIfAbsent(blocker.getId(), id -> new ArrayList<>()).add(group.getAttackers().get(0));
+                    }
+                }
+            }
+        }
+
+        if (options.isEmpty()) {
+            return Collections.singletonList(Collections.emptyMap());
+        }
+        // Expand each edge once. Different orders of the same set of blocks
+        // are equivalent. Keep hold and full deployment even on wide boards.
+        List<Map<UUID, List<UUID>>> plans = new ArrayList<>();
+        plans.add(Collections.emptyMap());
+        Map<UUID, List<UUID>> full = new LinkedHashMap<>();
+        for (Map.Entry<UUID, List<UUID>> entry : options.entrySet()) {
+            UUID id = entry.getKey();
+            Permanent creature = game.getPermanent(id);
+            List<UUID> targets = entry.getValue();
+            int limit = attack ? 1 : creature.getMaxBlocks() == 0 ? targets.size()
+                    : creature.getMaxBlocks() - creature.getBlocking();
+            if (limit <= 0) {
+                continue;
+            }
+            List<UUID> spread = new ArrayList<>();
+            for (int i = 0; i < Math.min(limit, targets.size()); i++) {
+                spread.add(targets.get((full.size() + i) % targets.size()));
+            }
+            full.put(id, spread);
+            for (UUID target : targets) {
+                if (plans.size() >= width - 1) {
+                    break;
+                }
+                int count = plans.size();
+                for (int i = 0; i < count && plans.size() < width - 1; i++) {
+                    Map<UUID, List<UUID>> old = plans.get(i);
+                    List<UUID> assigned = old.getOrDefault(id, Collections.emptyList());
+                    if (assigned.size() < limit) {
+                        Map<UUID, List<UUID>> next = new LinkedHashMap<>(old);
+                        List<UUID> updated = new ArrayList<>(assigned);
+                        updated.add(target);
+                        next.put(id, updated);
+                        plans.add(next);
+                    }
+                }
+            }
+        }
+        if (!full.isEmpty()) {
+            plans.remove(full);
+            if (attack || plans.size() >= width - 1) {
+                plans.add(1, full);
+            } else {
+                plans.add(full);
+            }
+        }
+        if (!attack && plans.size() < width) {
+            // Resolve equal outcomes with the fewest, smallest blockers. On
+            // wide boards try the full defense early before the budget expires.
+            plans.sort(Comparator.comparingInt((Map<UUID, List<UUID>> plan) -> plan.size())
+                    .thenComparingInt(plan -> plan.keySet().stream()
+                            .mapToInt(id -> game.getPermanent(id).getPower().getValue()).sum()));
+        }
+        // A lone attacker needs no coverage planning. Preserve the smallest
+        // surviving blocker as the tie-breaker when every plan fits.
+        if ((attack || plans.size() >= width || game.getCombat().getAttackers().size() > 1)
+                && crowded(game)) {
+            return prioritize(game, actor, attack, options, plans, full);
+        }
+        return plans;
+    }
+
+    private static boolean crowded(Game game) {
+        int creatures = 0;
+        for (Permanent permanent : game.getBattlefield().getAllActivePermanents()) {
+            if (permanent.isCreature(game) && ++creatures >= 6) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private List<Map<UUID, List<UUID>>> prioritize(Game game, UUID actor, boolean attack,
+            Map<UUID, List<UUID>> options, List<Map<UUID, List<UUID>>> plans,
+            Map<UUID, List<UUID>> full) {
+        // Seed the bounded search from the entire board, including creatures
+        // beyond the enumeration cutoff. These are ordering heuristics only.
+        Set<Map<UUID, List<UUID>>> ordered = new LinkedHashSet<>();
+        if (attack) {
+            if (!counterattack) {
+                ordered.add(Collections.emptyMap());
+            }
+            List<UUID> threats = new ArrayList<>(options.keySet());
+            threats.sort(Comparator.comparingInt((UUID id) -> game.getPermanent(id).getPower().getValue()).reversed());
+            for (UUID defender : game.getCombat().getDefenders()) {
+                Player defending = game.getPlayer(defender);
+                if (defending == null) {
+                    continue;
+                }
+                List<Permanent> blockers = defending.getAvailableBlockers(game);
+                Map<UUID, List<UUID>> evasive = new LinkedHashMap<>();
+                Map<UUID, List<UUID>> favorable = new LinkedHashMap<>();
+                Map<UUID, List<UUID>> team = new LinkedHashMap<>();
+                for (UUID id : threats) {
+                    if (!options.get(id).contains(defender)) {
+                        continue;
+                    }
+                    Permanent attacker = game.getPermanent(id);
+                    int count = 0;
+                    int strongest = 0;
+                    for (Permanent blocker : blockers) {
+                        if (blocker.canBlock(id, game)) {
+                            count++;
+                            strongest = Math.max(strongest, blocker.getPower().getValue());
+                        }
+                    }
+                    List<UUID> target = Collections.singletonList(defender);
+                    team.put(id, target);
+                    if (count < Math.max(1, attacker.getMinBlockedBy())) {
+                        evasive.put(id, target);
+                        favorable.put(id, target);
+                    } else if (strongest < attacker.getToughness().getValue() - attacker.getDamage()) {
+                        favorable.put(id, target);
+                    }
+                }
+                if (counterattack) {
+                    ordered.add(team);
+                }
+                ordered.add(evasive);
+                ordered.add(favorable);
+                ordered.add(team);
+                if (!counterattack && !team.isEmpty()) {
+                    // Leave a blocker for threats that few of our creatures
+                    // can answer, even if that means holding our best attacker.
+                    Map<UUID, List<UUID>> guarded = new LinkedHashMap<>(team);
+                    for (Permanent threat : game.getBattlefield().getAllActivePermanents(defender)) {
+                        if (!threat.isCreature(game) || threat.getPower().getValue() <= 0) {
+                            continue;
+                        }
+                        UUID answer = null;
+                        for (UUID id : team.keySet()) {
+                            if (game.getPermanent(id).canBlock(threat.getId(), game)) {
+                                if (answer != null) {
+                                    answer = null;
+                                    break;
+                                }
+                                answer = id;
+                            }
+                        }
+                        if (answer != null) {
+                            guarded.remove(answer);
+                        }
+                    }
+                    ordered.add(guarded);
+                }
+                Map<UUID, List<UUID>> pressure = new LinkedHashMap<>();
+                for (UUID id : team.keySet()) {
+                    pressure.put(id, team.get(id));
+                    ordered.add(new LinkedHashMap<>(pressure));
+                    if (ordered.size() >= width / 2) {
+                        break;
+                    }
+                }
+            }
+            ordered.add(full);
+            ordered.add(Collections.emptyMap());
+        } else {
+            ordered.add(defense(game, options, false));
+            ordered.add(defense(game, options, true));
+            ordered.add(full);
+            ordered.add(Collections.emptyMap());
+        }
+        ordered.addAll(plans);
+        int limit = width;
+        if (counterattack) {
+            limit = attack ? 4 : 8;
+        } else if (preview) {
+            limit = attack ? 12 : 8;
+        }
+        List<Map<UUID, List<UUID>>> result = new ArrayList<>(ordered);
+        return result.subList(0, Math.min(limit, result.size()));
+    }
+
+    private static Map<UUID, List<UUID>> defense(Game game, Map<UUID, List<UUID>> options, boolean trade) {
+        Map<UUID, List<UUID>> plan = new LinkedHashMap<>();
+        Map<UUID, List<UUID>> candidates = new LinkedHashMap<>();
+        options.forEach((blocker, attackers) -> attackers.forEach(attacker ->
+                candidates.computeIfAbsent(attacker, id -> new ArrayList<>()).add(blocker)));
+        List<UUID> threats = new ArrayList<>(candidates.keySet());
+        threats.sort(Comparator.comparingInt((UUID id) -> game.getPermanent(id).getPower().getValue())
+                .reversed().thenComparingInt(id -> candidates.get(id).size()));
+        for (UUID id : threats) {
+            Permanent attacker = game.getPermanent(id);
+            int power = attacker.getPower().getValue();
+            int toughness = attacker.getToughness().getValue() - attacker.getDamage();
+            List<UUID> available = candidates.get(id);
+            available.removeIf(plan::containsKey);
+            available.sort(Comparator.comparingInt((UUID blocker) -> {
+                Permanent creature = game.getPermanent(blocker);
+                boolean survives = creature.getToughness().getValue() - creature.getDamage() > power;
+                boolean kills = creature.getPower().getValue() >= toughness;
+                return (survives ? 0 : 2) + (kills ? 0 : 1);
+            }).thenComparingInt(b -> options.get(b).size())
+                    .thenComparingInt(b -> game.getPermanent(b).getPower().getValue()));
+            int needed = Math.max(1, attacker.getMinBlockedBy());
+            if (available.size() < needed) {
+                continue;
+            }
+            if (trade) {
+                int total = 0;
+                int count = 0;
+                for (UUID blocker : available) {
+                    total += game.getPermanent(blocker).getPower().getValue();
+                    count++;
+                    if (count >= needed && total >= toughness) {
+                        break;
+                    }
+                }
+                if (total >= toughness && (attacker.getMaxBlockedBy() == 0 || count <= attacker.getMaxBlockedBy())) {
+                    needed = count;
+                } else {
+                    Permanent first = game.getPermanent(available.get(0));
+                    if (first.getToughness().getValue() - first.getDamage() <= power) {
+                        continue; // also examine declining an unfavorable trade
+                    }
+                }
+            }
+            for (int i = 0; i < needed; i++) {
+                plan.put(available.get(i), Collections.singletonList(id));
+            }
+        }
+        return plan;
+    }
+}

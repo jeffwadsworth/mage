@@ -1,0 +1,192 @@
+package org.mage.test.AI.basic;
+
+import mage.constants.PhaseStep;
+import mage.constants.Zone;
+import org.junit.Test;
+import org.mage.test.serverside.base.CardTestPlayerBaseWithMonteCarloAIHelps;
+
+public class MonteMaterialTest extends CardTestPlayerBaseWithMonteCarloAIHelps {
+    private void mainPhase() {
+        aiPlayStep(1, PhaseStep.PRECOMBAT_MAIN, playerA);
+        setStopAt(1, PhaseStep.BEGIN_COMBAT);
+        execute();
+    }
+
+    @Test
+    public void doNotFeedLargeFlyerToCounterAbility() {
+        addCard(Zone.BATTLEFIELD, playerA, "Ravenous Harpy");
+        addCard(Zone.BATTLEFIELD, playerA, "Demon of Dark Schemes");
+        addCard(Zone.BATTLEFIELD, playerA, "Swamp");
+        mainPhase();
+        assertPermanentCount(playerA, "Demon of Dark Schemes", 1);
+        assertTapped("Swamp", false);
+    }
+
+    @Test
+    public void sacrificeForLethalStillWorks() {
+        setLife(playerB, 1);
+        addCard(Zone.BATTLEFIELD, playerA, "Mogg Fanatic");
+        aiPlayStep(1, PhaseStep.POSTCOMBAT_MAIN, playerA);
+        setStopAt(1, PhaseStep.END_TURN);
+        execute();
+        assertWonTheGame(playerA);
+    }
+
+    @Test
+    public void doNotProtectAnEnemy() {
+        addCard(Zone.BATTLEFIELD, playerB, "Elderfang Ritualist");
+        addCard(Zone.BATTLEFIELD, playerA, "Plains", 2);
+        addCard(Zone.HAND, playerA, "Ephemeral Shields");
+        mainPhase();
+        assertHandCount(playerA, "Ephemeral Shields", 1);
+    }
+
+    @Test
+    public void doNotShootOwnFlyerForLife() {
+        addCard(Zone.BATTLEFIELD, playerA, "Nightmare Shepherd");
+        addCard(Zone.BATTLEFIELD, playerA, "Swamp", 3);
+        addCard(Zone.HAND, playerA, "Essence Extraction");
+        mainPhase();
+        assertHandCount(playerA, "Essence Extraction", 1);
+    }
+
+    @Test
+    public void doNotDestroyOwnUnblockedAttackerForLife() {
+        addCard(Zone.BATTLEFIELD, playerA, "Silverchase Fox");
+        addCard(Zone.BATTLEFIELD, playerA, "Plains", 2);
+        addCard(Zone.HAND, playerA, "Razor Rings");
+        aiPlayStep(1, PhaseStep.DECLARE_ATTACKERS, playerA);
+        setStopAt(1, PhaseStep.END_TURN);
+        execute();
+        assertLife(playerB, 18);
+        assertHandCount(playerA, "Razor Rings", 1);
+        assertPermanentCount(playerA, "Silverchase Fox", 1);
+    }
+
+    @Test
+    public void doNotSacrificeOnlyCreatureToProtectEmptyBoard() {
+        addCard(Zone.BATTLEFIELD, playerA, "Spectacular Spider-Man");
+        addCard(Zone.BATTLEFIELD, playerA, "Plains", 3);
+        aiPlayStep(1, PhaseStep.POSTCOMBAT_MAIN, playerA);
+        setStopAt(1, PhaseStep.END_TURN);
+        execute();
+        assertPermanentCount(playerA, "Spectacular Spider-Man", 1);
+    }
+
+    @Test
+    public void removeBlockerAndAttack() {
+        addCard(Zone.BATTLEFIELD, playerA, "Serra Angel");
+        addCard(Zone.BATTLEFIELD, playerA, "Swamp", 5);
+        addCard(Zone.HAND, playerA, "Lich's Caress");
+        addCard(Zone.BATTLEFIELD, playerB, "Guardian of Ghirapur");
+        aiPlayStep(1, PhaseStep.PRECOMBAT_MAIN, PhaseStep.END_COMBAT, playerA);
+        setStopAt(1, PhaseStep.END_TURN);
+        execute();
+        assertGraveyardCount(playerB, "Guardian of Ghirapur", 1);
+        assertLife(playerB, 16);
+    }
+
+    @Test
+    public void stillKillRivalCreature() {
+        addCard(Zone.BATTLEFIELD, playerB, "Grizzly Bears");
+        addCard(Zone.BATTLEFIELD, playerA, "Swamp", 3);
+        addCard(Zone.HAND, playerA, "Essence Extraction");
+        mainPhase();
+        assertGraveyardCount(playerB, "Grizzly Bears", 1);
+    }
+
+    @Test
+    public void doNotSpendTeamBoostWithoutAnAttacker() {
+        addCard(Zone.BATTLEFIELD, playerA, "Wall of Omens");
+        addCard(Zone.BATTLEFIELD, playerA, "Plains", 3);
+        addCard(Zone.HAND, playerA, "Righteous Charge");
+        mainPhase();
+        assertHandCount(playerA, "Righteous Charge", 1);
+    }
+
+    @Test
+    public void holdTeamBoostWhenOnlyAttackDiesForNothing() {
+        addCard(Zone.BATTLEFIELD, playerA, "Memnite");
+        addCard(Zone.BATTLEFIELD, playerB, "Ancient Brontodon");
+        addCard(Zone.BATTLEFIELD, playerA, "Plains", 3);
+        addCard(Zone.HAND, playerA, "Righteous Charge");
+        mainPhase();
+        assertHandCount(playerA, "Righteous Charge", 1);
+    }
+
+    @Test
+    public void attackWithUsefulTeamBoostForLethal() {
+        setLife(playerB, 6);
+        addCard(Zone.BATTLEFIELD, playerA, "Memnite", 2);
+        addCard(Zone.BATTLEFIELD, playerA, "Plains", 3);
+        addCard(Zone.HAND, playerA, "Righteous Charge");
+        aiPlayStep(1, PhaseStep.PRECOMBAT_MAIN, PhaseStep.END_COMBAT, playerA);
+        setStopAt(1, PhaseStep.END_TURN);
+        execute();
+        assertWonTheGame(playerA);
+    }
+
+    @Test
+    public void keepInvestedBoardAgainstSmallEnemy() {
+        addCard(Zone.BATTLEFIELD, playerA, "Ancient Brontodon");
+        addCard(Zone.BATTLEFIELD, playerB, "Grizzly Bears");
+        addCard(Zone.BATTLEFIELD, playerA, "Plains", 4);
+        addCard(Zone.HAND, playerA, "Wrath of God");
+        mainPhase();
+        assertHandCount(playerA, "Wrath of God", 1);
+        assertPermanentCount(playerA, "Ancient Brontodon", 1);
+    }
+
+    @Test
+    public void negativeBoostCanStillKillEnemy() {
+        addCard(Zone.BATTLEFIELD, playerA, "Swamp");
+        addCard(Zone.HAND, playerA, "Disfigure");
+        addCard(Zone.BATTLEFIELD, playerB, "Grizzly Bears");
+        mainPhase();
+        assertGraveyardCount(playerB, "Grizzly Bears", 1);
+    }
+
+    @Test
+    public void holdZeroPowerManaCreature() {
+        addCard(Zone.BATTLEFIELD, playerA, "Birds of Paradise");
+        aiPlayStep(1, PhaseStep.DECLARE_ATTACKERS, playerA);
+        setStopAt(1, PhaseStep.END_TURN);
+        execute();
+        assertTapped("Birds of Paradise", false);
+    }
+
+    @Test
+    public void stillAttackForExaltedBonus() {
+        addCard(Zone.BATTLEFIELD, playerA, "Noble Hierarch");
+        aiPlayStep(1, PhaseStep.DECLARE_ATTACKERS, playerA);
+        setStopAt(1, PhaseStep.END_TURN);
+        execute();
+        assertLife(playerB, 19);
+    }
+
+    @Test
+    public void blockRatherThanLoseToDeathtouch() {
+        setLife(playerB, 3);
+        addCard(Zone.BATTLEFIELD, playerA, "Shambling Attendants");
+        addCard(Zone.BATTLEFIELD, playerB, "Grizzly Bears");
+        attack(1, playerA, "Shambling Attendants");
+        aiPlayStep(1, PhaseStep.DECLARE_BLOCKERS, playerB);
+        setStopAt(1, PhaseStep.END_TURN);
+        execute();
+        assertLife(playerB, 3);
+        assertGraveyardCount(playerB, "Grizzly Bears", 1);
+    }
+
+    @Test
+    public void preferTakingThreeToLosingTwoCreaturesToDeathtouch() {
+        addCard(Zone.BATTLEFIELD, playerA, "Shambling Attendants");
+        addCard(Zone.BATTLEFIELD, playerB, "Serra Angel");
+        addCard(Zone.BATTLEFIELD, playerB, "Grizzly Bears");
+        attack(1, playerA, "Shambling Attendants");
+        aiPlayStep(1, PhaseStep.DECLARE_BLOCKERS, playerB);
+        setStopAt(1, PhaseStep.END_TURN);
+        execute();
+        assertPermanentCount(playerB, "Serra Angel", 1);
+        assertPermanentCount(playerB, "Grizzly Bears", 1);
+    }
+}

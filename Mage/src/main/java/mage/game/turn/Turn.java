@@ -163,8 +163,10 @@ public class Turn implements Serializable {
             nextPhase = it.next();
         } while (nextPhase.type != needPhaseType);
 
-        // play first phase
-        TurnMod skipPhaseMod = game.getState().getTurnMods().useNextSkipPhase(activePlayerId, nextPhase.getType());
+        // A simulation paused within this phase has already consumed its
+        // skip check and dispatched PhaseChangedEvent. Leave future skips alone.
+        boolean continuing = game.isSimulation() && wasPaused;
+        TurnMod skipPhaseMod = continuing ? null : game.getState().getTurnMods().useNextSkipPhase(activePlayerId, nextPhase.getType());
         if (skipPhaseMod != null && activePlayer != null) {
             game.informPlayers(String.format("%s skips %s phase%s",
                     activePlayer.getLogName(),
@@ -176,7 +178,9 @@ public class Turn implements Serializable {
                 return;
             }
             currentPhase = nextPhase;
-            game.fireEvent(new PhaseChangedEvent(activePlayerId, null));
+            if (!continuing) {
+                game.fireEvent(new PhaseChangedEvent(activePlayerId, null));
+            }
             if (nextPhase.resumePlay(game, needStepType, wasPaused)) {
                 //20091005 - 500.4/703.4n
                 game.emptyManaPools(null);

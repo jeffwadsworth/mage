@@ -1,0 +1,302 @@
+package mage.player.ai;
+
+import mage.constants.PhaseStep;
+import mage.game.Game;
+import mage.player.ai.MCTSPlayer.NextAction;
+import mage.players.Player;
+
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+
+/** Compare immediate combat outcomes on copies of the same hidden-information sample. */
+final class CombatProbe {
+    private final MCTSExecutor search;
+    private final UUID actor;
+    private final Game initial;
+    private final long start;
+    private final long allowance;
+    private int remaining = 48;
+    private int decisions;
+    private boolean complete;
+    private boolean blocked;
+    private int blockIndex;
+    private int trickIndex;
+    private int blockCount;
+    private int trickCount;
+    private String reply;
+    private boolean lost;
+    private final Map<String, Double> scores = new HashMap<>();
+    private double baseline = Double.NaN;
+    private boolean finished;
+
+    // Only short-circuit an actual game win with no blocking choice. A
+    // truncated enumeration or an optimistic score cannot certify lethal.
+    MCTSNodeNextAction openLethal(List<MCTSNodeNextAction> moves) {
+        UUID defender = initial.getOpponents(actor, true).iterator().next();
+        int life = initial.getPlayer(defender).getLife();
+        List<MCTSNodeNextAction> order = new ArrayList<>(moves);
+        order.sort(java.util.Comparator.comparingInt(m -> ((SelectAttackersNextAction) m).size()));
+        for (MCTSNodeNextAction move : order) {
+            if (expired() || remaining <= 0) {
+                break;
+            }
+            SelectAttackersNextAction attack = (SelectAttackersNextAction) move;
+            if (attack.size() > 0 && attack.powerAgainst(initial, defender) >= life
+                    && play(attack, 0, -1) == 1 && blockCount == 1 && !expired()) {
+                return attack;
+            }
+        }
+        return null;
+    }
+
+    boolean improved(String key) {
+        return scores.containsKey(key) && scores.get(key) > baseline;
+    }
+
+    String bestAttack(List<MCTSNodeNextAction> moves, UUID required) {
+        prioritize(moves);
+        for (MCTSNodeNextAction move : moves) {
+            if (improved(move.key) && (required == null
+                    || ((SelectAttackersNextAction) move).includes(required))) {
+                return move.key;
+            }
+        }
+        // Empty means a completed search found no profitable attack.
+        return finished ? "" : null;
+    }
+
+    // Compare declarations through combat damage. Partial probes only supply
+    // ordering information, never a claim that an untested line is safe.
+    void defend(List<MCTSNodeNextAction> moves) {
+        List<MCTSNodeNextAction> order = new ArrayList<>(moves);
+        order.sort(java.util.Comparator.comparingInt(m -> ((SelectBlockersNextAction) m).size()));
+        for (MCTSNodeNextAction move : order) {
+            if (expired() || remaining <= 0) {
+                break;
+            }
+            double value = play(move, 0, -1);
+            if (!Double.isNaN(value)) {
+                scores.put(move.key, value);
+                if (((SelectBlockersNextAction) move).size() == 0) {
+                    baseline = value;
+                }
+            }
+        }
+        prioritize(moves);
+    }
+
+    void prioritize(List<MCTSNodeNextAction> moves) {
+        if (!Double.isNaN(baseline)) {
+            moves.sort(java.util.Comparator.comparingDouble(m -> -scores.getOrDefault(m.key, baseline)));
+        }
+    }
+
+    boolean preferred(MCTSNodeNextAction first, MCTSNodeNextAction second) {
+        Double a = scores.get(first.key);
+        Double b = scores.get(second.key);
+        return a != null && b != null && a > b;
+    }
+
+    double adjust(MCTSNodeNextAction move, double value) {
+        Double tactical = scores.get(move.key);
+        if (tactical == null || value == 1 || value == 0) {
+            return value;
+        }
+        if (tactical == 0 || tactical == 1) {
+            return tactical;
+        }
+        return 0.55 * value + 0.45 * tactical;
+    }
+
+
+    CombatProbe(MCTSExecutor search, UUID actor, Game initial, long start, long allowance) {
+        this.search = search;
+        this.actor = actor;
+        this.initial = initial;
+        this.start = start;
+        this.allowance = allowance;
+    }
+
+    private boolean expired() {
+        return Thread.currentThread().isInterrupted() || System.nanoTime() - start >= allowance;
+    }
+
+    void screen(List<MCTSNodeNextAction> moves, Map<String, String> replies) {
+        SelectAttackersNextAction hold = (SelectAttackersNextAction) moves.get(0);
+        if (hold.size() != 0 || !initial.getCombat().getGroups().isEmpty()) {
+            return;
+        }
+        baseline = play(hold, 0, -1);
+        if (Double.isNaN(baseline)) {
+            return;
+        }
+        scores.put(hold.key, baseline);
+        // Inspect the full attack first even when the number of subsets is large.
+        List<MCTSNodeNextAction> order = new ArrayList<>(moves.subList(1, moves.size()));
+        if (!order.isEmpty()) {
+            order.add(0, order.remove(order.size() - 1));
+        }
+        boolean allScored = true;
+        for (MCTSNodeNextAction candidate : order) {
+            SelectAttackersNextAction attack = (SelectAttackersNextAction) candidate;
+            boolean noPower = !attack.hasPower(initial);
+            double worst = Double.POSITIVE_INFINITY;
+            int count = 1;
+            for (int i = 0; i < count; i++) {
+                double value = play(attack, i, -1);
+                if (expired() || remaining < 0) {
+                    return;
+                }
+                count = Math.min(12, blockCount);
+                if (Double.isNaN(value)) {
+                    continue;
+                }
+                String defense = reply;
+                boolean casualty = lost;
+                // Give a losing line a chance to recover with a legal post-block play.
+                int tricks = Math.min(6, trickCount);
+                for (int j = 0; (casualty || noPower) && value <= baseline && j < tricks; j++) {
+                    double improved = play(attack, i, j);
+                    if (Double.isNaN(improved)) {
+                        return;
+                    }
+                    if (improved > value || (improved == value && !lost)) {
+                        value = improved;
+                        casualty = lost;
+                    }
+                }
+                if (value < worst) {
+                    worst = value;
+                    replies.put(attack.key, defense);
+                }
+                // Zero power can still pay off through attack triggers, pumps
+                // or alternate damage assignment. Require an actual payoff.
+                if (noPower && value <= baseline && value < 1) {
+                    search.note(initial, attack, "no payoff for zero-power attack");
+                    moves.remove(attack);
+                    break;
+                }
+                if (reject(casualty, value, baseline)) {
+                    search.note(initial, attack, String.format(java.util.Locale.ROOT,
+                            "reject loss %.4f vs hold %.4f", value, baseline));
+                    moves.remove(attack);
+                    break;
+                }
+            }
+            if (worst != Double.POSITIVE_INFINITY && blockCount <= 12) {
+                scores.put(attack.key, worst);
+            } else {
+                allScored = false;
+            }
+        }
+        finished = allScored;
+    }
+
+    static boolean reject(boolean casualty, double defended, double hold) {
+        return casualty && defended <= hold && defended < 1;
+    }
+
+    double counterScore(List<MCTSNodeNextAction> attacks) {
+        double worst = 1;
+        for (MCTSNodeNextAction attack : attacks) {
+            double best = -1;
+            int count = 1;
+            for (int i = 0; i < count; i++) {
+                double result = play(attack, i, -1);
+                if (expired() || remaining < 0 || Double.isNaN(result)
+                        || blockCount >= MCTSNextActionFactory.MAX_ACTIONS || blockCount < 1) {
+                    return Double.NaN;
+                }
+                if (i != 0 && count != blockCount) {
+                    return Double.NaN;
+                }
+                count = blockCount;
+                best = Math.max(best, result);
+            }
+            worst = Math.min(worst, best);
+            if (worst == 0) {
+                break;
+            }
+        }
+        return worst;
+    }
+
+    private double play(MCTSNodeNextAction attack, int block, int trick) {
+        if (--remaining < 0 || expired()) {
+            return Double.NaN;
+        }
+        search.countProbe();
+        Game game = initial.createSimulationForAI();
+        game.setGameOptions(initial.getOptions().copy());
+        blockIndex = block;
+        trickIndex = trick;
+        decisions = trickCount = 0;
+        blockCount = 1;
+        blocked = complete = false;
+        reply = null;
+        if (!attack.apply(game.getPlayer(actor), game)) {
+            return Double.NaN;
+        }
+        if (attack instanceof SelectBlockersNextAction
+                && !validBlocks(game, game.getPlayer(actor))) {
+            return Double.NaN;
+        }
+        game.pause();
+        game.resume();
+        if ((!complete && !game.checkIfGameIsOver()) || game.getTotalErrorsCount() != initial.getTotalErrorsCount()) {
+            return Double.NaN;
+        }
+        lost = attack instanceof SelectAttackersNextAction
+                && ((SelectAttackersNextAction) attack).lostAttacker(game);
+        return search.evaluate(game);
+    }
+
+    static boolean validBlocks(Game game, Player player) {
+        return game.getCombat().checkBlockRestrictions(player, game)
+                && game.getCombat().checkBlockRequirementsAfter(player, player, game)
+                && game.getCombat().checkBlockRestrictionsAfter(player, player, game);
+    }
+
+    boolean decide(MCTSPlayer player, Game game, NextAction decision) {
+        PhaseStep step = game.getTurnStepType();
+        if (expired() || ++decisions > 64 || game.getTurnNum() != initial.getTurnNum()
+                || decision == NextAction.SELECT_ATTACKERS) {
+            game.pause();
+            return false;
+        }
+        if ((step == PhaseStep.POSTCOMBAT_MAIN || step == PhaseStep.END_TURN) && game.getStack().isEmpty()) {
+            complete = true;
+            game.pause();
+            return false;
+        }
+        if (decision == NextAction.SELECT_BLOCKERS) {
+            List<MCTSNodeNextAction> options = SelectBlockersNextAction.choices(player, game);
+            blockCount = options.size();
+            if (!blocked && blockIndex < blockCount) {
+                blocked = true;
+                MCTSNodeNextAction choice = options.get(blockIndex);
+                reply = choice.key;
+                if (choice.apply(player, game) && validBlocks(game, player)) {
+                    return true;
+                }
+            }
+            game.pause();
+            return false;
+        }
+        if (blocked && step == PhaseStep.DECLARE_BLOCKERS && actor.equals(player.getId())
+                && game.getStack().isEmpty()) {
+            blocked = false;
+            List<MCTSNodeNextAction> options = PriorityNextAction.choices(player, game);
+            options.removeIf(m -> m.isPass() || ((PriorityNextAction) m).shouldHold(game));
+            trickCount = options.size();
+            if (trickIndex >= 0 && trickIndex < trickCount) {
+                return options.get(trickIndex).apply(player, game);
+            }
+        }
+        player.pass(game);
+        return false;
+    }
+}

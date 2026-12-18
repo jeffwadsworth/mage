@@ -17,6 +17,15 @@ public class GameInfo {
     private final String players;
     private int roundNum;
     private UUID tableId;
+    private boolean recorded;
+
+    public boolean isRecorded() {
+        return recorded;
+    }
+
+    public void markRecorded() {
+        recorded = true;
+    }
 
     public GameInfo(int roundNum, UUID matchId, UUID gameId, String state, String result, String players, UUID tableId) {
         this.roundNum = roundNum;

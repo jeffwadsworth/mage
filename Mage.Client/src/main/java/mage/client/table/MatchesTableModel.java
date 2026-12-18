@@ -97,6 +97,10 @@ public class MatchesTableModel extends AbstractTableModel {
         }
     }
 
+    public int gameNumber(int row, int index) {
+        return matches[row].getGameNumber(index);
+    }
+
     public java.util.List<UUID> getListofGames(int row) {
         return matches[row].getGames();
     }

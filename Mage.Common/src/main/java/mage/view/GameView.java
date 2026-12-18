@@ -38,6 +38,29 @@ public class GameView implements Serializable {
 
     private static final long serialVersionUID = 1L;
 
+    // Only the replay initialization message carries the decision index.
+    private List<mage.game.GameStates.Decision> replayDecisions;
+    private int replayFrame;
+    private int replaySize;
+
+    public void setReplayFrame(int frame, int size, List<mage.game.GameStates.Decision> decisions) {
+        this.replayFrame = frame;
+        this.replaySize = size;
+        this.replayDecisions = decisions;
+    }
+
+    public int getReplayFrame() {
+        return replayFrame;
+    }
+
+    public int getReplaySize() {
+        return replaySize;
+    }
+
+    public List<mage.game.GameStates.Decision> getReplayDecisions() {
+        return replayDecisions;
+    }
+
     private static final Logger LOGGER = Logger.getLogger(GameView.class);
 
     // enable special cache to protect from non-game calls, e.g. fix/concede/watch/etc

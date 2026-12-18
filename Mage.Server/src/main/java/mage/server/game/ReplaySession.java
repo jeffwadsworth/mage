@@ -24,10 +24,18 @@ public class ReplaySession implements GameCallback {
         this.userId = userId;
     }
 
-    public void replay() {
+    private GameView view(GameState state, boolean initial) {
+        Game game = replay.getGame();
+        GameView view = new GameView(state, game, null, null);
+        view.setReplayFrame(replay.frame(), game.getGameStates().getSize(),
+                initial ? game.getGameStates().getDecisions() : null);
+        return view;
+    }
+
+    public synchronized void replay() {
         replay.start();
         managerFactory.userManager().getUser(userId).ifPresent(user ->
-                user.fireCallback(new ClientCallback(ClientCallbackMethod.REPLAY_INIT, replay.getGame().getId(), new GameView(replay.next(), replay.getGame(), null, null))));
+                user.fireCallback(new ClientCallback(ClientCallbackMethod.REPLAY_INIT, replay.getGame().getId(), view(replay.next(), true))));
 
     }
 
@@ -40,15 +48,7 @@ public class ReplaySession implements GameCallback {
     }
 
     public synchronized void next(int moves) {
-        GameState frame = null;
-        for (int i = 0; i < moves; i++) {
-            GameState next = replay.next();
-            if (next == null) {
-                break;
-            }
-            frame = next;
-        }
-        updateGame(frame, replay.getGame());
+        updateGame(replay.skip(moves), replay.getGame());
     }
 
     public synchronized void previous() {
@@ -68,7 +68,7 @@ public class ReplaySession implements GameCallback {
             endGameWithResult("game ended");
         } else {
             managerFactory.userManager().getUser(userId).ifPresent(user ->
-                    user.fireCallback(new ClientCallback(ClientCallbackMethod.REPLAY_UPDATE, replay.getGame().getId(), new GameView(state, game, null, null))));
+                    user.fireCallback(new ClientCallback(ClientCallbackMethod.REPLAY_UPDATE, replay.getGame().getId(), view(state, false))));
 
         }
     }

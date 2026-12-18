@@ -213,7 +213,7 @@ public class NewTableDialog extends MageDialog {
         chkRollbackTurnsAllowed.setToolTipText("<HTML>Allow to rollback to the start of previous turns<br>\nif all players agree.\n");
 
         chkSpectatorsAllowed.setText("Spectators allowed");
-        chkSpectatorsAllowed.setToolTipText("Allow spectators to view your game.");
+        chkSpectatorsAllowed.setToolTipText("Allow spectators to watch. All-AI matches also save public replays with AI decisions and card names.");
 
         lblNumPlayers.setLabelFor(spnNumPlayers);
         lblNumPlayers.setText("Players:");

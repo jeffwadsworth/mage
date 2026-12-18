@@ -119,6 +119,17 @@ final class MCTSExecutor {
     private String plannedAttack;
     private String rolloutAttack;
     private final Map<String, Double> immediate = new HashMap<>();
+    private final java.util.Set<String> deployments = new java.util.HashSet<>();
+
+    void recordDeployment(PriorityNextAction move) {
+        deployments.add(move.key);
+    }
+
+    // A resolved gain can waive the fixed margin, never the measured
+    // uncertainty. Do not add its value twice to the rollout score.
+    boolean confirmedDeployment(MCTSNodeNextAction move, AdaptiveSearch.Evidence evidence) {
+        return deployments.contains(move.key) && evidence.count >= 3 && evidence.mean > evidence.error();
+    }
     private List<MCTSNodeNextAction> candidates = new ArrayList<>();
     private String defensiveReply;
     private final Map<String, String> replies = new HashMap<>();
@@ -525,6 +536,7 @@ final class MCTSExecutor {
                 continue;
             }
             boolean demonstrated = immediate.containsKey(move.key) || continuations.containsKey(move.key)
+                    || confirmedDeployment(move, e)
                     || root.child(move.key).mean() == 1 && e.count >= 3;
             boolean risky = costly(move) || riskyDevelopment.contains(move.key) || move instanceof PriorityNextAction
                     && ((PriorityNextAction) move).usesRivalPermanent(actor, game);

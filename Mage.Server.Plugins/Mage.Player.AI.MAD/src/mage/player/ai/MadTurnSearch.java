@@ -44,6 +44,9 @@ final class MadTurnSearch {
     private String continuation;
     private int depthLeft;
     private int priorities;
+    private boolean throughDamage;
+    private boolean resolving;
+    private boolean resolved;
     private Decision pending;
     private boolean deeper;
     private boolean interrupted;
@@ -221,6 +224,7 @@ final class MadTurnSearch {
         List<Ability> plays = attack == null ? options(game, perspective) : null;
         if (plays != null) {
             plays.removeIf(play -> TemporaryCombatTrick.hold(game, play));
+            deferEmptyPayments(game, plays);
         }
         if (plays != null && plays.size() == 1 && plays.get(0) instanceof PassAbility) {
             return;
@@ -281,7 +285,100 @@ final class MadTurnSearch {
         game.pause();
     }
 
+    // Buying another stack object can push a rival's last action beyond
+    // the search horizon. Compare the actual resolution against passing
+    // before crediting a repeatable payment with that apparent advantage.
+    private void deferEmptyPayments(Game game, List<Ability> plays) {
+        throughDamage = game.getTurnStepType() == PhaseStep.DECLARE_BLOCKERS
+                || game.getTurnStepType() == PhaseStep.FIRST_COMBAT_DAMAGE;
+        String baseline = null;
+        for (Iterator<Ability> it = plays.iterator(); it.hasNext() && !timedOut();) {
+            Ability play = it.next();
+            if (!(play instanceof ActivatedAbilityImpl) || ((ActivatedAbilityImpl) play).getTiming() != TimingRule.INSTANT
+                    || game.getPermanent(play.getSourceId()) == null || play.getManaCostsToPay().isEmpty()
+                    || !play.getManaCostsToPay().getVariableCosts().isEmpty()
+                    || !play.getCosts().isEmpty() || play.isModal() || !play.getTargets().isEmpty()) {
+                continue;
+            }
+            if (baseline == null) {
+                baseline = resolution(game, null);
+                if (baseline == null) {
+                    return;
+                }
+            }
+            if (baseline.equals(resolution(game, play))) {
+                it.remove();
+            }
+        }
+    }
+
+    private String resolution(Game game, Ability play) {
+        Game sim = copy(game);
+        sim.getState().resume();
+        List<Permanent> paid = new ArrayList<>();
+        if (play != null) {
+            MadPlayer player = (MadPlayer) sim.getPlayer(perspective);
+            if (!player.attempt(new Result(play, null, 0).trial(),
+                    () -> ComputerPlayer6.perform(sim, player, play.copy()))) {
+                return null;
+            }
+            for (Permanent p : sim.getBattlefield().getAllActivePermanents(perspective)) {
+                Permanent old = game.getPermanent(p.getId());
+                if (p.isTapped() && old != null && !old.isTapped()) {
+                    paid.add(p);
+                }
+            }
+            sim.getState().handleSimultaneousEvent(sim);
+            sim.applyEffects();
+        } else if (throughDamage || !game.getStack().isEmpty()) {
+            sim.getPlayer(perspective).pass(sim);
+        }
+        if (throughDamage || !sim.getStack().isEmpty()) {
+            resolving = true;
+            resolved = false;
+            priorities = 0;
+            try {
+                sim.getTurn().resumePlay(sim, true);
+                if (!resolved) {
+                    return null;
+                }
+            } finally {
+                resolving = false;
+            }
+        }
+        if (sim.checkIfGameIsOver() || sim.getTotalErrorsCount() != game.getTotalErrorsCount()) {
+            return null;
+        }
+        // Normalize only the payment and priority cursor on this disposable
+        // copy. Preserve changes to the board, player zones and queued work.
+        for (Permanent p : paid) {
+            if (!p.isTapped()) {
+                return null;
+            }
+            p.setTapped(false);
+        }
+        // Display hints appear as hidden abilities in the engine snapshot.
+        // A tooltip change alone is not a reason to spend resources.
+        for (Permanent permanent : sim.getBattlefield().getAllPermanents()) {
+            permanent.getAbilities().removeIf(a -> !a.getRuleVisible() && !a.getHints().isEmpty());
+        }
+        sim.getState().setPriorityPlayerId(perspective);
+        sim.getState().setPlayerByOrderId(perspective);
+        return sim.getState().getValue(true) + "/" + sim.getState().getDelayed().size()
+                + "/" + sim.getPlayer(perspective).getManaPool();
+    }
+
     void priority(Game game, UUID actor) {
+        if (resolving) {
+            resolved = game.getStack().isEmpty()
+                    && (!throughDamage || !game.getTurnStepType().isBefore(PhaseStep.END_COMBAT));
+            if (resolved || timedOut() || ++priorities > 32) {
+                game.pause();
+            } else {
+                game.getPlayer(actor).pass(game);
+            }
+            return;
+        }
         if (strategy != null && !counterattack && game.getTurnNum() - firstTurn >= strategy.turns) {
             horizon = true;
             game.pause();

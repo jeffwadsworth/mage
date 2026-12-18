@@ -58,6 +58,20 @@ public class GameReplay {
         return null;
     }
 
+    int frame() {
+        return stateIndex;
+    }
+
+    // The existing skip request also supports signed offsets for navigating
+    // the analysis index. Clamp before narrowing to avoid integer overflow.
+    GameState skip(int offset) {
+        if (offset > 0 && stateIndex == savedGame.getSize() - 1) {
+            return null;
+        }
+        stateIndex = (int) Math.max(0L, Math.min(savedGame.getSize() - 1L, (long) stateIndex + offset));
+        return savedGame.get(stateIndex);
+    }
+
     public GameState previous() {
         stateIndex = Math.max(0, stateIndex - 1);
         return savedGame.get(stateIndex);

@@ -105,7 +105,8 @@ public class ComputerPlayer6 extends MadPlayer {
             slice = Math.max(slice, Math.min(budget.remaining / 2, TimeUnit.MILLISECONDS.toNanos(1400)));
         }
         MadTurnSearch search = new MadTurnSearch(actor, 768, start + slice, attack != null, budget.hints);
-        if (game instanceof AiAnalysis) {
+        boolean recording = mage.game.GameStates.analyzing(game);
+        if (game instanceof AiAnalysis || recording) {
             search.enableAnalysis();
         }
         search.loadScores(budget.scores);
@@ -134,7 +135,7 @@ public class ComputerPlayer6 extends MadPlayer {
         }
         MadTurnSearch.Result best = search.best();
         hasDecision |= best != null;
-        if (best != null && game instanceof AiAnalysis) {
+        if (best != null && (game instanceof AiAnalysis || recording)) {
             List<String> rows = new ArrayList<>();
             if (strategy != null && best.line != null) {
                 projection("Projected continuation / " + best.line);
@@ -143,7 +144,16 @@ public class ComputerPlayer6 extends MadPlayer {
             for (MadTurnSearch.Result move : best.alternatives) {
                 rows.add(describe(game, move, attack));
             }
-            ((AiAnalysis) game).evaluated(rows);
+            if (game instanceof AiAnalysis) {
+                ((AiAnalysis) game).evaluated(rows);
+            } else {
+                String details = "Selected   " + String.join("\n\nAlternative   ", rows);
+                if (best.line != null) {
+                    details += "\n\nProjected continuation\n" + best.line;
+                }
+                game.getGameStates().record(game, actor, "MAD",
+                        attack == null ? "Priority" : attack ? "Attack" : "Block", details);
+            }
         }
         return best;
     }

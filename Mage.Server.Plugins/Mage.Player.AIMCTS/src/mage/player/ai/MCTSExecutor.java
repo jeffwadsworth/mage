@@ -191,7 +191,8 @@ final class MCTSExecutor {
 
     MCTSNodeNextAction search(Game live, NextAction decision, String intent) {
         plannedAttack = intent;
-        log = DecisionLog.enabled(live) ? new DecisionLog(actor, decision) : null;
+        log = DecisionLog.enabled(live) || mage.game.GameStates.analyzing(live)
+                ? new DecisionLog(actor, decision) : null;
         MCTSNodeNextAction selected = null;
         String status = "error";
         try {

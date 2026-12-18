@@ -67,6 +67,7 @@ final class DecisionLog {
                     "%s T%d %s %s [%s] %s %.2fms simulations=%d probes=%d candidates=%d %s%n",
                     Instant.now(), game.getTurnNum(), game.getTurnStepType(), clean(game.getPlayer(actor).getName()),
                     actor.toString().substring(0, 8), decision, elapsed / 1e6, root.visits(), probes, sorted.size(), status));
+            int header = text.length();
             text.append("  chose: ").append(choice == null ? "pass / no declaration" : clean(choice.describe(game))).append('\n');
             int rank = 0;
             for (MCTSNodeNextAction option : sorted) {
@@ -85,6 +86,15 @@ final class DecisionLog {
             }
             for (String note : notes) {
                 text.append("  review: ").append(clean(note)).append('\n');
+            }
+            if (mage.game.GameStates.analyzing(game) && (sorted.size() > 1 || !notes.isEmpty()
+                    || choice != null && !choice.isPass())) {
+                String details = text.substring(header).trim()
+                        + String.format(Locale.ROOT, "%n%n%d simulations   %d probes   %.0f ms", root.visits(), probes, elapsed / 1e6);
+                game.getGameStates().record(game, actor, "Monte Carlo", decision.toString(), details);
+            }
+            if (!enabled(game)) {
+                return;
             }
             Path dir = Paths.get("ai-decisions");
             Files.createDirectories(dir);

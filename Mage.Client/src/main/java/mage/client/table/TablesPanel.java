@@ -557,10 +557,9 @@ public class TablesPanel extends javax.swing.JPanel {
                             if (gameList.size() == 1) {
                                 SessionHandler.replayGame(gameList.get(0));
                             } else {
-                                gameChooser.show(gameList, MageFrame.getDesktop().getMousePosition());
+                                gameChooser.showGames(gameList, matchesModel, modelRow, tableCompleted);
                             }
                         }
-                        // MageFrame.getDesktop().showTournament(tournamentId);
                         break;
                     case "Show":
                         if (matchesModel.isTournament(modelRow)) {
@@ -816,7 +815,7 @@ public class TablesPanel extends javax.swing.JPanel {
             btnQuickStart2Player.setVisible(SessionHandler.isTestMode());
             btnQuickStart4Player.setVisible(SessionHandler.isTestMode());
             btnQuickStartMCTS.setVisible(SessionHandler.isTestMode());
-            gameChooser.init();
+
             chatRoomId = SessionHandler.getRoomChatId(roomId).orElse(null);
         }
         if (newTableDialog == null) {
@@ -2024,37 +2023,18 @@ class UpdateMatchesTask extends SwingWorker<Void, Collection<MatchView>> {
 }
 
 class GameChooser extends JPopupMenu {
-
-    public void init() {
-
-    }
-
-    public void show(java.util.List<UUID> games, Point p) {
-        if (p == null) {
-            return;
+    void showGames(java.util.List<UUID> games, MatchesTableModel model, int row, JTable table) {
+        removeAll();
+        JMenuItem match = add("Replay match (" + games.size() + " games)");
+        match.addActionListener(e -> mage.client.game.ReplaySequence.play(games));
+        addSeparator();
+        for (int i = 0; i < games.size(); i++) {
+            UUID id = games.get(i);
+            JMenuItem item = add("Replay game " + model.gameNumber(row, i));
+            item.addActionListener(e -> SessionHandler.replayGame(id));
         }
-        this.removeAll();
-        for (UUID gameId : games) {
-            this.add(new GameChooserAction(gameId, gameId.toString()));
-        }
-        this.show(MageFrame.getDesktop(), p.x, p.y);
-        GuiDisplayUtil.keepComponentInsideScreen(p.x, p.y, this);
-    }
-
-    private class GameChooserAction extends AbstractAction {
-
-        private final UUID id;
-
-        public GameChooserAction(UUID id, String choice) {
-            this.id = id;
-            putValue(Action.NAME, choice);
-        }
-
-        @Override
-        public void actionPerformed(ActionEvent e) {
-            SessionHandler.replayGame(id);
-            setVisible(false);
-        }
-
+        Rectangle cell = table.getCellRect(table.convertRowIndexToView(row),
+                table.convertColumnIndexToView(MatchesTableModel.COLUMN_ACTION), true);
+        show(table, cell.x, cell.y + cell.height);
     }
 }

@@ -18,6 +18,13 @@ import mage.game.tournament.TournamentPlayer;
  */
 public class MatchView implements Serializable {
 
+    private static final long serialVersionUID = -294697495608883183L;
+    private final List<Integer> gameNumbers = new ArrayList<>();
+
+    public int getGameNumber(int index) {
+        return gameNumbers == null || gameNumbers.isEmpty() ? index + 1 : gameNumbers.get(index);
+    }
+
     private final UUID tableId;
     private UUID matchId;
     private String matchName;
@@ -57,8 +64,22 @@ public class MatchView implements Serializable {
             this.deckType = match.getOptions().getDeckType();
         }
         
-        for (Game game: match.getGames()) {
-            games.add(game.getId());
+        // Completed tables may have released their heavy Game objects.
+        // Preserve the original numbering if an individual save failed.
+        if (match.isReplayAvailable()) {
+            int number = 0;
+            for (mage.game.GameInfo info : match.getGamesInfo()) {
+                number++;
+                if (info.isRecorded()) {
+                    games.add(info.getGameId());
+                    gameNumbers.add(number);
+                }
+            }
+        }
+        if (games.isEmpty()) {
+            for (Game game : match.getGames()) {
+                games.add(game.getId());
+            }
         }
         StringBuilder sb1 = new StringBuilder();
         StringBuilder sb2 = new StringBuilder();

@@ -111,6 +111,8 @@ public final class GamePanel extends javax.swing.JPanel {
     private UUID playerId; // playerId of the player
     GamePane gamePane;
     private ReplayTask replayTask;
+    private ReplaySequence sequence;
+    private ReplayAnalysisPanel replayAnalysis;
     private final PickNumberDialog pickNumber;
     private final PickMultiNumberDialog pickMultiNumber;
     private JLayeredPane jLayeredPane;
@@ -940,6 +942,10 @@ public final class GamePanel extends javax.swing.JPanel {
         this.btnSkipToNextTurn.setVisible(false);
         this.btnSwitchHands.setVisible(false);
         this.btnStopWatching.setVisible(false);
+        sequence = ReplaySequence.take(gameId);
+        if (sequence != null) {
+            pnlReplay.add(new JLabel(sequence.label()));
+        }
         this.pnlReplay.setVisible(true);
         this.gameChatPanel.clear();
         if (!SessionHandler.startReplay(gameId)) {
@@ -965,6 +971,34 @@ public final class GamePanel extends javax.swing.JPanel {
 
     public synchronized void init(int messageId, GameView game, boolean callGameUpdateAfterInit) {
         addPlayers(game);
+        if (pnlReplay.isVisible()) {
+            if (game.getReplayDecisions() != null && !game.getReplayDecisions().isEmpty()) {
+                replayAnalysis = new ReplayAnalysisPanel(game.getReplayDecisions(), game.getReplaySize(), offset -> {
+                    pauseReplay();
+                    if (offset != 0) {
+                        SessionHandler.skipForward(gameId, offset);
+                    }
+                });
+                if (sequence != null) {
+                    replayAnalysis.follow(sequence.followedPlayer);
+                }
+                JTabbedPane tabs = new JTabbedPane();
+                tabs.addTab("AI analysis", replayAnalysis);
+                tabs.addTab("Chat & log", splitChatAndLogs);
+                splitBattlefieldAndChats.setRightComponent(tabs);
+                JButton analysis = new JButton("Analysis");
+                analysis.addActionListener(e -> {
+                    tabs.setSelectedComponent(replayAnalysis);
+                    int width = splitBattlefieldAndChats.getWidth();
+                    splitBattlefieldAndChats.setDividerLocation(Math.max(width / 2, width - 350));
+                });
+                pnlReplay.add(analysis);
+                pnlReplay.revalidate();
+            }
+            if (sequence != null && sequence.autoplay) {
+                btnPlayActionPerformed(null);
+            }
+        }
 
         // default menu states
         setMenuStates(
@@ -1093,6 +1127,9 @@ public final class GamePanel extends javax.swing.JPanel {
     }
 
     public synchronized void updateGame(int messageId, GameView game, boolean showPlayable, Map<String, Serializable> options, Set<UUID> targets) {
+        if (replayAnalysis != null && game.getReplaySize() > 0) {
+            replayAnalysis.display(game.getReplayFrame());
+        }
         keepLastGameData(messageId, game, showPlayable, options, targets);
 
         if (this.players.isEmpty() && !game.getPlayers().isEmpty()) {
@@ -2121,8 +2158,21 @@ public final class GamePanel extends javax.swing.JPanel {
 
     public void endMessage(int messageId, GameView gameView, Map<String, Serializable> options, String message) {
         if (pnlReplay.isVisible()) {
+            boolean playing = replayTask != null && !replayTask.isDone();
             pauseReplay();
             pnlReplay.setVisible(false);
+            if (sequence != null && sequence.hasNext() && "game ended".equals(message)) {
+                ReplaySequence next = sequence;
+                if (replayAnalysis != null) {
+                    next.followedPlayer = replayAnalysis.followedPlayer();
+                }
+                sequence = null;
+                SwingUtilities.invokeLater(() -> {
+                    removeGame();
+                    next.advance(playing);
+                });
+                return;
+            }
         }
         if (gameView != null) {
             updateGame(messageId, gameView, false, options, null);

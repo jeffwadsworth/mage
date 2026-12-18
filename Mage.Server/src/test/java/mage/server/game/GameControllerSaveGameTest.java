@@ -62,6 +62,40 @@ public class GameControllerSaveGameTest {
     }
 
     @Test
+    void decisionsSurviveSaveLoadAndSeek(@TempDir Path dir) {
+        Game game = new TwoPlayerDuel(MultiplayerAttackOption.LEFT, RangeOfInfluence.ALL,
+                MulliganType.GAME_DEFAULT.getMulligan(0), 60, 20, 7);
+        mage.players.Player player = new mage.player.ai.ComputerPlayer7("A", RangeOfInfluence.ALL, 3);
+        game.addPlayer(player, new mage.cards.decks.Deck());
+        game.setSaveGame(true);
+        GameStates states = game.getGameStates();
+        states.record(game, player.getId(), "MAD", "Priority", "unrequested");
+        assertThat(states.getDecisions()).isEmpty();
+        states.enableAnalysis();
+        game.saveState(false);
+        states.record(game, player.getId(), "MAD", "Priority", "Selected play");
+        game.saveState(false);
+        Path file = dir.resolve("recorded.game");
+        assertThat(GameController.saveGame(game, file)).isTrue();
+        Game restored = GameReplay.loadGame(file);
+        GameReplay cursor = new GameReplay(restored);
+        cursor.start();
+        assertThat(restored.getGameStates().getDecisions()).hasSize(1);
+        GameStates.Decision choice = restored.getGameStates().getDecisions().get(0);
+        assertThat(choice.player).isEqualTo(player.getId());
+        assertThat(choice.details).isEqualTo("Selected play");
+        assertThat(choice.frame).isEqualTo(1);
+        cursor.next();
+        cursor.skip(Integer.MAX_VALUE);
+        assertThat(cursor.frame()).isEqualTo(2);
+        cursor.skip(-1);
+        assertThat(cursor.frame()).isEqualTo(choice.frame);
+        cursor.skip(Integer.MIN_VALUE);
+        assertThat(cursor.frame()).isZero();
+        assertThat(GameStates.analyzing(restored)).isFalse();
+    }
+
+    @Test
     void test_SaveGame_WritesCompleteArchive(@TempDir Path tempDir) throws IOException, ClassNotFoundException {
         Game game = new TwoPlayerDuel(
                 MultiplayerAttackOption.LEFT,

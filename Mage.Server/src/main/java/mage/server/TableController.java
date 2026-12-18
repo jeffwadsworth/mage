@@ -686,6 +686,17 @@ public class TableController {
         }
     }
 
+    static boolean recordBotMatch(Table table, Match match) {
+        if (match.getPlayers().isEmpty() || match.getPlayers().stream().anyMatch(p -> p.getPlayer().isHuman())) {
+            return false;
+        }
+        if (table.isTournamentSubTable()) {
+            return table.getTournament().getOptions().isWatchingAllowed()
+                    && table.getTournament().getOptions().getPlayerTypes().stream().allMatch(type -> type.isAI());
+        }
+        return match.getOptions().isSpectatorsAllowed();
+    }
+
     private void startGame(UUID choosingPlayerId) throws GameException {
         try {
             match.startGame();
@@ -697,10 +708,9 @@ public class TableController {
             gameOptions.perPlayerEmblemCards = match.getOptions().getPerPlayerEmblemCards();
             gameOptions.globalEmblemCards = match.getOptions().getGlobalEmblemCards();
             match.getGame().setGameOptions(gameOptions);
-            // Only auto-record spectator-enabled events with no human entrants.
-            if (table.isTournamentSubTable() && table.getTournament().getOptions().isWatchingAllowed()
-                    && table.getTournament().getOptions().getPlayerTypes().stream().allMatch(type -> type.isAI())) {
+            if (recordBotMatch(table, match)) {
                 match.getGame().setSaveGame(true);
+                match.getGame().getGameStates().enableAnalysis();
             }
             managerFactory.gameManager().createGameSession(match.getGame(), userPlayerMap, table.getId(), choosingPlayerId, gameOptions);
             String creator = null;
@@ -880,6 +890,8 @@ public class TableController {
         if (game.isSaveGame() && !game.isSimulation()) {
             try {
                 if (managerFactory.gameManager().saveGame(game.getId())) {
+                    match.getGamesInfo().stream().filter(info -> game.getId().equals(info.getGameId()))
+                            .forEach(mage.game.GameInfo::markRecorded);
                     match.setReplayAvailable(true);
                 }
             } catch (RuntimeException ex) {

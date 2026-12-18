@@ -16,11 +16,34 @@ import java.util.UUID;
  */
 public class TablePlayerPanel extends javax.swing.JPanel {
 
+    private String hostName;
+
     protected final PlayerTypeEventSource playerTypeEventSource = new PlayerTypeEventSource();
 
     public TablePlayerPanel() {
         initComponents();
         this.newPlayerPanel.setVisible(false);
+    }
+
+    // The owner controls the table even if an AI occupies the first seat.
+    // Unlike a guest seat, a human owner supplies a deck here too.
+    public void initHost(String name, PlayerType[] available, String savedType, int skill, String deck) {
+        hostName = name;
+        lblPlayerNum.setText("Player 1");
+        DefaultComboBoxModel<PlayerType> model = new DefaultComboBoxModel<>();
+        model.addElement(PlayerType.HUMAN);
+        for (PlayerType type : available) {
+            if (type.isAI() && type.isWorkablePlayer()) {
+                model.addElement(type);
+                if (type.toString().equals(savedType)) {
+                    model.setSelectedItem(type);
+                }
+            }
+        }
+        cbPlayerType.setModel(model);
+        newPlayerPanel.setDeckFile(deck);
+        newPlayerPanel.setSkillLevel(skill);
+        updateSeat();
     }
 
     public void init(int playerNum, PlayerType playerType, int playerSkill, String playerDeck) {
@@ -46,14 +69,21 @@ public class TablePlayerPanel extends javax.swing.JPanel {
     }
 
     public boolean joinTable(UUID roomId, UUID tableId) throws IOException, ClassNotFoundException {
-        if (this.cbPlayerType.getSelectedItem() != PlayerType.HUMAN) {
-            return SessionHandler.joinTable(roomId, tableId, this.newPlayerPanel.getPlayerName(), (PlayerType) this.cbPlayerType.getSelectedItem(), this.newPlayerPanel.getSkillLevel(), DeckImporter.importDeckFromFile(this.newPlayerPanel.getDeckFile(), true), "");
+        if (getPlayerType() == PlayerType.HUMAN) {
+            return true; // open guest seat
         }
-        return true;
+        return joinConfiguredSeat(roomId, tableId, "");
+    }
+
+    public boolean joinConfiguredSeat(UUID roomId, UUID tableId, String password) throws IOException, ClassNotFoundException {
+        PlayerType type = getPlayerType();
+        return SessionHandler.joinTable(roomId, tableId, newPlayerPanel.getPlayerName(), type,
+                type.isAI() ? getPlayerSkill() : 1, DeckImporter.importDeckFromFile(getPlayerDeck(), true), password);
     }
 
     public PlayerType getPlayerType() {
-        return PlayerType.getByDescription(this.cbPlayerType.getSelectedItem().toString());
+        PlayerType selected = (PlayerType) cbPlayerType.getSelectedItem();
+        return selected == null ? PlayerType.HUMAN : selected;
     }
 
     public int getPlayerSkill() {
@@ -126,16 +156,20 @@ public class TablePlayerPanel extends javax.swing.JPanel {
     }// </editor-fold>//GEN-END:initComponents
 
     private void cbPlayerTypeActionPerformed(java.awt.event.ActionEvent evt) {//GEN-FIRST:event_cbPlayerTypeActionPerformed
-        if (getPlayerType() != PlayerType.HUMAN) {
-            this.newPlayerPanel.setVisible(true);
-            this.newPlayerPanel.setPlayerName(extractAiPlayerNumberFromLabel(this.lblPlayerNum.getText()));
-        } else {
-            this.newPlayerPanel.setVisible(false);
+        updateSeat();
+    }//GEN-LAST:event_cbPlayerTypeActionPerformed
+
+    private void updateSeat() {
+        boolean ai = getPlayerType().isAI();
+        newPlayerPanel.setVisible(ai || hostName != null);
+        newPlayerPanel.showLevel(ai);
+        if (ai || hostName != null) {
+            newPlayerPanel.setPlayerName(ai ? extractAiPlayerNumberFromLabel(lblPlayerNum.getText()) : hostName);
         }
         this.revalidate();
         this.repaint();
         this.playerTypeEventSource.playerTypeChanged();
-    }//GEN-LAST:event_cbPlayerTypeActionPerformed
+    }
 
 
     // Variables declaration - do not modify//GEN-BEGIN:variables

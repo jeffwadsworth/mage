@@ -1,6 +1,5 @@
 package mage.client.dialog;
 
-import mage.cards.decks.importer.DeckImporter;
 import mage.client.MageFrame;
 import mage.client.SessionHandler;
 import mage.client.components.MageComponents;
@@ -61,7 +60,8 @@ public class NewTableDialog extends MageDialog {
         initComponents();
         this.customOptions = new CustomOptionsDialog(CustomOptionsDialog.SaveLoadKeys.TABLE, btnCustomOptions);
         MageFrame.getDesktop().add(customOptions, customOptions.isModal() ? JLayeredPane.MODAL_LAYER : JLayeredPane.PALETTE_LAYER);
-        player1Panel.showLevel(false);
+        player1Panel.addPlayerTypeEventListener(event -> drawPlayers());
+        chkSpectatorsAllowed.addItemListener(event -> updateReplayHint());
         this.spnNumWins.setModel(new SpinnerNumberModel(1, 1, 5, 1));
         this.spnQuitRatio.setModel(new SpinnerNumberModel(100, 0, 100, 5));
         this.spnMinimumRating.setModel(new SpinnerNumberModel(0, 0, 3000, 10));
@@ -110,7 +110,7 @@ public class NewTableDialog extends MageDialog {
         spnNumWins = new javax.swing.JSpinner();
         jSeparator2 = new javax.swing.JSeparator();
         jLabel1 = new javax.swing.JLabel();
-        player1Panel = new mage.client.table.NewPlayerPanel();
+        player1Panel = new mage.client.table.TablePlayerPanel();
         jSeparator3 = new javax.swing.JSeparator();
         jLabel2 = new javax.swing.JLabel();
         pnlOtherPlayers = new javax.swing.JPanel();
@@ -233,7 +233,7 @@ public class NewTableDialog extends MageDialog {
         lblNumWins.setToolTipText("How many games has a player to win to win the match.");
 
         jLabel1.setFont(new java.awt.Font("Tahoma", 1, 11)); // NOI18N
-        jLabel1.setText("Player 1 (You)");
+        jLabel1.setText("Match owner seat");
 
         jLabel2.setFont(new java.awt.Font("Tahoma", 1, 11)); // NOI18N
         jLabel2.setText("Other Players");
@@ -505,7 +505,7 @@ public class NewTableDialog extends MageDialog {
         }
 
         // save last used
-        onSaveSettings(0, options, this.player1Panel.getDeckFile());
+        onSaveSettings(0, options, this.player1Panel.getPlayerDeck());
 
         // run
         table = SessionHandler.createTable(roomId, options);
@@ -514,28 +514,14 @@ public class NewTableDialog extends MageDialog {
             return;
         }
         try {
-            // join AI
-            for (TablePlayerPanel player : players) {
-                if (player.getPlayerType() != PlayerType.HUMAN) {
-                    if (!player.joinTable(roomId, table.getTableId())) {
-                        // error message must be sent by a server
-                        SessionHandler.removeTable(roomId, table.getTableId());
-                        table = null;
-                        return;
-                    }
-                }
-            }
-
-            // join itself
-            if (SessionHandler.joinTable(
-                    roomId,
-                    table.getTableId(),
-                    this.player1Panel.getPlayerName(),
-                    PlayerType.HUMAN, 1,
-                    DeckImporter.importDeckFromFile(this.player1Panel.getDeckFile(), true),
-                    this.txtPassword.getText())) {
-                // all fine, can close create dialog (join dialog will be opened after feedback from server)
+            boolean botHost = player1Panel.getPlayerType().isAI();
+            if (joinSeats(roomId, table.getTableId(), player1Panel, players, txtPassword.getText())) {
                 doClose();
+                // The server opens the waiting room only for a human join.
+                // A non-playing owner still needs Start and Cancel.
+                if (botHost) {
+                    MageFrame.getInstance().showTableWaitingDialog(roomId, table.getTableId(), false);
+                }
                 return;
             }
         } catch (ClassNotFoundException | IOException ex) {
@@ -591,11 +577,29 @@ public class NewTableDialog extends MageDialog {
         customOptions.showDialog();
     }//GEN-LAST:event_btnCustomOptionsActionPerformed
 
+    static boolean joinSeats(UUID roomId, UUID tableId, TablePlayerPanel host,
+                             List<TablePlayerPanel> guests, String password) throws IOException, ClassNotFoundException {
+        // The server assigns the first vacant seat of each type. Register
+        // an AI host first so identical AI types retain the correct decks.
+        boolean ai = host.getPlayerType().isAI();
+        if (ai && !host.joinTable(roomId, tableId)) {
+            return false;
+        }
+        for (TablePlayerPanel guest : guests) {
+            if (guest.getPlayerType().isAI() && !guest.joinTable(roomId, tableId)) {
+                return false;
+            }
+        }
+        // Leave human guest seats open. Join the human owner last so
+        // the waiting room opens only after all configured bots joined.
+        return ai || host.joinConfiguredSeat(roomId, tableId, password);
+    }
+
     private MatchOptions getMatchOptions() {
         // current settings
         GameTypeView gameType = (GameTypeView) cbGameType.getSelectedItem();
         MatchOptions options = new MatchOptions(this.txtName.getText(), gameType.getName(), false);
-        options.getPlayerTypes().add(PlayerType.HUMAN);
+        options.getPlayerTypes().add(player1Panel.getPlayerType());
         for (TablePlayerPanel player : players) {
             options.getPlayerTypes().add(player.getPlayerType());
         }
@@ -763,7 +767,9 @@ public class NewTableDialog extends MageDialog {
     }
 
     private void createPlayers(int numPlayers) {
-        // add miss panels
+        // Changing the Free For All seat count must not reset existing decks.
+        int existing = players.size();
+        // add missing panels
         if (numPlayers > players.size()) {
             while (players.size() != numPlayers) {
                 TablePlayerPanel playerPanel = new TablePlayerPanel();
@@ -810,13 +816,24 @@ public class NewTableDialog extends MageDialog {
                 }
             }
 
-            playerPanel.init(i + 2, playerType, playerSkill, playerDeck);
+            if (i >= existing) {
+                playerPanel.init(i + 2, playerType, playerSkill, playerDeck);
+            }
         }
 
         drawPlayers();
     }
 
+    private void updateReplayHint() {
+        boolean bots = player1Panel.getPlayerType().isAI() && !players.isEmpty()
+                && players.stream().allMatch(p -> p.getPlayerType().isAI());
+        jLabel1.setText(!bots ? "Match owner seat" : chkSpectatorsAllowed.isSelected()
+                ? "All-AI match   /   Replay and AI analysis enabled"
+                : "All-AI match   /   Check Spectators allowed to enable replay");
+    }
+
     private void drawPlayers() {
+        updateReplayHint();
         this.pnlOtherPlayers.removeAll();
         for (TablePlayerPanel panel : players) {
             this.pnlOtherPlayers.add(panel);
@@ -835,7 +852,6 @@ public class NewTableDialog extends MageDialog {
         this.roomId = roomId;
         if (!lastSessionId.equals(SessionHandler.getSessionId())) {
             lastSessionId = SessionHandler.getSessionId();
-            this.player1Panel.setPlayerName(SessionHandler.getUserName());
             cbGameType.setModel(new DefaultComboBoxModel(SessionHandler.getGameTypes().toArray()));
             cbDeckType.setModel(new DefaultComboBoxModel(SessionHandler.getDeckTypes()));
             selectLimitedByDefault();
@@ -912,6 +928,8 @@ public class NewTableDialog extends MageDialog {
         prefPlayerDecks.clear();
         prefPlayerDecks.addAll(Arrays.asList(playerData.split(PLAYER_DATA_DELIMETER_NEW)));
 
+        // Explicitly loading a preset also replaces the existing guest settings.
+        players.clear();
         this.spnNumPlayers.setValue(Integer.parseInt(PreferencesDialog.getCachedValue(PreferencesDialog.KEY_NEW_TABLE_NUMBER_PLAYERS + versionStr, "2")));
 
         String gameTypeName = PreferencesDialog.getCachedValue(PreferencesDialog.KEY_NEW_TABLE_GAME_TYPE + versionStr, "Two Player Duel");
@@ -937,10 +955,11 @@ public class NewTableDialog extends MageDialog {
             }
         }
         cbDeckType.setSelectedItem(PreferencesDialog.getCachedValue(PreferencesDialog.KEY_NEW_TABLE_DECK_TYPE + versionStr, "Limited"));
-        String deckFile = PreferencesDialog.getCachedValue(PreferencesDialog.KEY_NEW_TABLE_DECK_FILE + versionStr, null);
-        if (deckFile != null) {
-            this.player1Panel.setDeckFile(deckFile);
-        }
+        player1Panel.initHost(SessionHandler.getUserName(), SessionHandler.getPlayerTypes(),
+                PreferencesDialog.getCachedValue(PreferencesDialog.KEY_NEW_TABLE_HOST_TYPE + versionStr, PlayerType.HUMAN.toString()),
+                Integer.parseInt(PreferencesDialog.getCachedValue(PreferencesDialog.KEY_NEW_TABLE_HOST_SKILL + versionStr,
+                        String.valueOf(DEFAULT_COMPUTER_PLAYER_SKILL_LEVEL))),
+                PreferencesDialog.getCachedValue(PreferencesDialog.KEY_NEW_TABLE_DECK_FILE + versionStr, ""));
         this.spnNumWins.setValue(Integer.parseInt(PreferencesDialog.getCachedValue(PreferencesDialog.KEY_NEW_TABLE_NUMBER_OF_WINS + versionStr, "2")));
         this.chkRollbackTurnsAllowed.setSelected(PreferencesDialog.getCachedValue(PreferencesDialog.KEY_NEW_TABLE_ROLLBACK_TURNS_ALLOWED + versionStr, "Yes").equals("Yes"));
         this.chkSpectatorsAllowed.setSelected(PreferencesDialog.getCachedValue(PreferencesDialog.KEY_NEW_TABLE_SPECTATORS_ALLOWED + versionStr, "Yes").equals("Yes"));
@@ -972,12 +991,13 @@ public class NewTableDialog extends MageDialog {
         this.spnMinimumRating.setValue(Integer.parseInt(PreferencesDialog.getCachedValue(PreferencesDialog.KEY_NEW_TABLE_MINIMUM_RATING + versionStr, "0")));
         this.spnEdhPowerLevel.setValue(Integer.parseInt(PreferencesDialog.getCachedValue(PreferencesDialog.KEY_NEW_TABLE_EDH_POWER_LEVEL + versionStr, "0")));
 
+        createPlayers((Integer) spnNumPlayers.getValue() - 1);
         this.customOptions.onLoadSettings(version);
     }
 
     private void onSaveSettings(int version) {
         MatchOptions options = getMatchOptions();
-        onSaveSettings(version, options, this.player1Panel.getDeckFile());
+        onSaveSettings(version, options, this.player1Panel.getPlayerDeck());
     }
 
     private void onSaveSettings(int version, MatchOptions options, String deckFile) {
@@ -1005,6 +1025,8 @@ public class NewTableDialog extends MageDialog {
         PreferencesDialog.saveValue(PreferencesDialog.KEY_NEW_TABLE_ROLLBACK_TURNS_ALLOWED + versionStr, options.isRollbackTurnsAllowed() ? "Yes" : "No");
         PreferencesDialog.saveValue(PreferencesDialog.KEY_NEW_TABLE_RATED + versionStr, options.isRated() ? "Yes" : "No");
         PreferencesDialog.saveValue(PreferencesDialog.KEY_NEW_TABLE_DECK_FILE + versionStr, deckFile);
+        PreferencesDialog.saveValue(PreferencesDialog.KEY_NEW_TABLE_HOST_TYPE + versionStr, player1Panel.getPlayerType().toString());
+        PreferencesDialog.saveValue(PreferencesDialog.KEY_NEW_TABLE_HOST_SKILL + versionStr, String.valueOf(player1Panel.getPlayerSkill()));
         PreferencesDialog.saveValue(PreferencesDialog.KEY_NEW_TABLE_NUMBER_PLAYERS + versionStr, spnNumPlayers.getValue().toString());
         PreferencesDialog.saveValue(PreferencesDialog.KEY_NEW_TABLE_SKILL_LEVEL + versionStr, options.getSkillLevel().toString());
         PreferencesDialog.saveValue(PreferencesDialog.KEY_NEW_TABLE_SPECTATORS_ALLOWED + versionStr, options.isSpectatorsAllowed() ? "Yes" : "No");
@@ -1074,7 +1096,7 @@ public class NewTableDialog extends MageDialog {
     private javax.swing.JMenuItem menuLoadSettingsLast;
     private javax.swing.JMenuItem menuSaveSettings1;
     private javax.swing.JMenuItem menuSaveSettings2;
-    private mage.client.table.NewPlayerPanel player1Panel;
+    private mage.client.table.TablePlayerPanel player1Panel;
     private javax.swing.JPanel pnlOtherPlayers;
     private javax.swing.JPopupMenu popupLoadSettings;
     private javax.swing.JPopupMenu popupSaveSettings;

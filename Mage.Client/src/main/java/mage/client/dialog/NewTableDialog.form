@@ -369,7 +369,7 @@
     <Component class="javax.swing.JCheckBox" name="chkSpectatorsAllowed">
       <Properties>
         <Property name="text" type="java.lang.String" value="Spectators allowed"/>
-        <Property name="toolTipText" type="java.lang.String" value="Allow spectators to view your game."/>
+        <Property name="toolTipText" type="java.lang.String" value="Allow spectators to watch. All-AI matches also save public replays with AI decisions and card names."/>
       </Properties>
     </Component>
     <Component class="javax.swing.JLabel" name="lblNumPlayers">
@@ -416,10 +416,10 @@
         <Property name="font" type="java.awt.Font" editor="org.netbeans.beaninfo.editors.FontEditor">
           <Font name="Tahoma" size="11" style="1"/>
         </Property>
-        <Property name="text" type="java.lang.String" value="Player 1 (You)"/>
+        <Property name="text" type="java.lang.String" value="Match owner seat"/>
       </Properties>
     </Component>
-    <Component class="mage.client.table.NewPlayerPanel" name="player1Panel">
+    <Component class="mage.client.table.TablePlayerPanel" name="player1Panel">
     </Component>
     <Component class="javax.swing.JSeparator" name="jSeparator3">
     </Component>

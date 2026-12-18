@@ -1,6 +1,13 @@
 package mage.server.game;
 
+import mage.cards.Card;
+import mage.cards.CardSetInfo;
+import mage.cards.s.Shock;
 import mage.constants.MultiplayerAttackOption;
+import mage.constants.Rarity;
+import mage.constants.Zone;
+import mage.game.stack.Spell;
+import mage.view.CardView;
 import mage.constants.RangeOfInfluence;
 import mage.game.Game;
 import mage.game.GameStates;
@@ -14,6 +21,7 @@ import java.io.InputStream;
 import java.io.ObjectInputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.UUID;
 import java.util.zip.GZIPInputStream;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -22,6 +30,17 @@ import static org.assertj.core.api.Assertions.assertThat;
  * @author JayDi85
  */
 public class GameControllerSaveGameTest {
+
+    @Test
+    void replayDisplaysSpellMissingFromFinishedGame() {
+        Game game = new TwoPlayerDuel(MultiplayerAttackOption.LEFT, RangeOfInfluence.ALL,
+                MulliganType.GAME_DEFAULT.getMulligan(0), 60, 20, 7);
+        UUID owner = UUID.randomUUID();
+        Card card = new Shock(owner, new CardSetInfo("Shock", "M19", "156", Rarity.COMMON));
+        Spell recorded = new Spell(card, card.getSpellAbility(), owner, Zone.HAND, game);
+        assertThat(recorded.getSpellAbility().getCharacteristics(game)).isNull();
+        assertThat(new CardView(recorded, game, false).getName()).isEqualTo(card.getName());
+    }
 
     @Test
     void replayStepsFromDisplayedFrameAndClampsAtStart() {

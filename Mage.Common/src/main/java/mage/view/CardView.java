@@ -322,7 +322,12 @@ public class CardView extends SimpleCardView {
         // find real spell characteristics before resolve
         Card card = sourceCard.copy();
         if (game != null && card instanceof Spell) {
-            card = ((Spell) card).getSpellAbility().getCharacteristics(game);
+            // A replay frame can contain a spell whose source is absent from the
+            // finished game. Keep the recorded spell copy in that case.
+            Card characteristics = ((Spell) card).getSpellAbility().getCharacteristics(game);
+            if (characteristics != null) {
+                card = characteristics;
+            }
         }
         // use isFaceDown(game) only here to find real status, all other code must use this.faceDown
         this.faceDown = game != null && sourceCard.isFaceDown(game);

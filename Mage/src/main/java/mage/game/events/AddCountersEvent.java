@@ -20,7 +20,9 @@ import java.util.UUID;
  */
 public class AddCountersEvent extends GameEvent {
 
-    public static final class CounterEntry {
+    public static final class CounterEntry implements java.io.Serializable {
+        private static final long serialVersionUID = 1L;
+
         private final Counter counter;
         private final UUID playerId;
         private final Ability source;

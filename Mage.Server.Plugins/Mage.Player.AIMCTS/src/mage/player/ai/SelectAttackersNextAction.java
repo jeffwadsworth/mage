@@ -40,6 +40,13 @@ final class SelectAttackersNextAction extends MCTSNodeNextAction {
                 .mapToInt(p -> Math.max(0, p.getPower().getValue())).sum();
     }
 
+    int powerAgainst(Game game, UUID defender, int covered) {
+        return attacks.entrySet().stream().filter(entry -> entry.getValue().contains(defender))
+                .map(entry -> game.getPermanent(entry.getKey())).filter(java.util.Objects::nonNull)
+                .map(p -> Math.max(0, p.getPower().getValue()))
+                .sorted(java.util.Comparator.reverseOrder()).skip(covered).mapToInt(Integer::intValue).sum();
+    }
+
     boolean includes(UUID creature) {
         return attacks.containsKey(creature);
     }

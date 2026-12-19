@@ -20,6 +20,10 @@ final class SelectBlockersNextAction extends MCTSNodeNextAction {
     }
 
     static List<MCTSNodeNextAction> choices(MCTSPlayer player, Game game) {
+        return choices(player, game, capacity -> { });
+    }
+
+    static List<MCTSNodeNextAction> choices(MCTSPlayer player, Game game, java.util.function.IntConsumer truncated) {
         Map<UUID, List<UUID>> choices = new LinkedHashMap<>();
         for (Permanent blocker : player.getAvailableBlockers(game)) {
             for (CombatGroup group : game.getCombat().getGroups()) {
@@ -30,10 +34,18 @@ final class SelectBlockersNextAction extends MCTSNodeNextAction {
             }
         }
         List<MCTSNodeNextAction> result = new ArrayList<>();
-        for (Map<UUID, List<UUID>> plan : MCTSNextActionFactory.assignments(choices, id -> {
+        java.util.function.ToIntFunction<UUID> capacity = id -> {
             Permanent blocker = game.getPermanent(id);
             return blocker.getMaxBlocks() == 0 ? Integer.MAX_VALUE : blocker.getMaxBlocks() - blocker.getBlocking();
-        })) {
+        };
+        List<Map<UUID, List<UUID>>> plans = MCTSNextActionFactory.assignments(choices, capacity);
+        // The generator reserves its last slot for a spread plan. When
+        // already present it can stop one short of the nominal cap.
+        if (plans.size() >= MCTSNextActionFactory.MAX_ACTIONS - 1) {
+            truncated.accept(choices.entrySet().stream().mapToInt(entry ->
+                    Math.max(0, Math.min(entry.getValue().size(), capacity.applyAsInt(entry.getKey())))).sum());
+        }
+        for (Map<UUID, List<UUID>> plan : plans) {
             if (validCounts(plan, game)) {
                 result.add(new SelectBlockersNextAction(player.getId(), plan));
             }

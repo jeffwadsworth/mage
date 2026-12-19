@@ -180,7 +180,7 @@ public class ComputerPlayer6 extends MadPlayer {
     private String describe(Game game, MadTurnSearch.Result move, Boolean attack) {
         return move.value + " pts   " + (strategy == null ? "" : "D" + move.depth + "   ") + (move.play == null
                 ? AiAnalysis.describe(game, move.plan, Boolean.TRUE.equals(attack))
-                : AiAnalysis.describe(game, move.play));
+                : AiAnalysis.describe(game, move.play, move.amount));
     }
 
     @Override

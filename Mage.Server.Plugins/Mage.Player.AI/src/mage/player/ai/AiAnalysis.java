@@ -55,6 +55,10 @@ public interface AiAnalysis {
     }
 
     static String describe(Game game, Ability play) {
+        return describe(game, play, null);
+    }
+
+    static String describe(Game game, Ability play, Integer announced) {
         Set<UUID> ids = targets(play);
         if (game instanceof AiAnalysis) {
             ((AiAnalysis) game).candidate(play instanceof PassAbility ? Collections.emptyMap()
@@ -68,7 +72,12 @@ public interface AiAnalysis {
                 : play instanceof SpellAbility ? "Cast " + source
                 : source + " / " + play.getRule();
         StringBuilder text = new StringBuilder(action);
-        play.getManaCostsToPay().getVariableCosts().forEach(cost -> text.append(" X=").append(cost.getAmount()));
+        // A simulation announces the amount on a copy, not the reusable action template.
+        if (announced != null && !play.getManaCostsToPay().getVariableCosts().isEmpty()) {
+            text.append(" X=").append(announced);
+        } else {
+            play.getManaCostsToPay().getVariableCosts().forEach(cost -> text.append(" X=").append(cost.getAmount()));
+        }
         ids.forEach(id -> text.append(" -> ").append(name(game, id)));
         return text.toString();
     }

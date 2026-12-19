@@ -13,6 +13,39 @@ public class MonteMaterialTest extends CardTestPlayerBaseWithMonteCarloAIHelps {
     }
 
     @Test
+    public void clearBlockerBeforeLargeDeclarationInsteadOfAssumingSampledLethal() {
+        setLife(playerB, 4);
+        addCard(Zone.BATTLEFIELD, playerA, "Forest", 5);
+        addCard(Zone.BATTLEFIELD, playerA, "Rumbling Baloth", 3);
+        addCard(Zone.BATTLEFIELD, playerA, "Ornithopter", 5);
+        addCard(Zone.BATTLEFIELD, playerB, "Grizzly Bears", 3);
+        addCard(Zone.HAND, playerA, "Prey Upon");
+        aiPlayStep(1, PhaseStep.PRECOMBAT_MAIN, PhaseStep.END_COMBAT, playerA);
+        setStopAt(1, PhaseStep.END_TURN);
+        execute();
+        assertHandCount(playerA, "Prey Upon", 0);
+        assertWonTheGame(playerA);
+    }
+
+    @Test
+    public void doNotBuyAnUnusableTemporaryChangeWhileDefending() {
+        addCard(Zone.BATTLEFIELD, playerA, "Grizzly Bears");
+        addCard(Zone.BATTLEFIELD, playerB, "Cavern Stomper");
+        addCard(Zone.BATTLEFIELD, playerB, "Forest", 4);
+        aiPlayStep(1, PhaseStep.BEGIN_COMBAT, playerB);
+        setStopAt(1, PhaseStep.DECLARE_ATTACKERS);
+        execute();
+        assertTappedCount("Forest", false, 4);
+    }
+
+    @Test
+    public void takeFreeProgressWhenRolloutsTie() {
+        addCard(Zone.BATTLEFIELD, playerA, "Nissa Revane");
+        mainPhase();
+        assertCounterCount(playerA, "Nissa Revane", mage.counters.CounterType.LOYALTY, 3);
+    }
+
+    @Test
     public void doNotFeedLargeFlyerToCounterAbility() {
         addCard(Zone.BATTLEFIELD, playerA, "Ravenous Harpy");
         addCard(Zone.BATTLEFIELD, playerA, "Demon of Dark Schemes");

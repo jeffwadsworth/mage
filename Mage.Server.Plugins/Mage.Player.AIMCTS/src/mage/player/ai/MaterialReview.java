@@ -42,11 +42,51 @@ final class MaterialReview {
     private boolean throughDamage;
     private UUID payoffSource;
     private boolean payoffTriggered;
+    private boolean waitingForExpiry;
     private Game combatPass;
     private final VariablePlays variable = new VariablePlays();
+    private final java.util.List<Allocation> allocations = new java.util.ArrayList<>();
+
+    // Keep the ordered target slots. A set loses the distinction between
+    // assigning two roles to one recipient and splitting the roles.
+    private static final class Allocation {
+        final PriorityNextAction move;
+        final int life;
+        final int hand;
+        final double margin;
+
+        Allocation(PriorityNextAction move, Player player, double margin) {
+            this.move = move;
+            this.life = player.getLife();
+            this.hand = player.getHand().size();
+            this.margin = margin;
+        }
+
+        boolean improves(Allocation other) {
+            ActivatedAbility a = move.ability();
+            ActivatedAbility b = other.move.ability();
+            return life > other.life && hand >= other.hand && margin > other.margin
+                    && a.getSourceId().equals(b.getSourceId()) && a.getOriginalId().equals(b.getOriginalId())
+                    && VariablePlays.order(move) == VariablePlays.order(other.move)
+                    && java.util.Objects.equals(move.costChoice, other.move.costChoice)
+                    && a.getModes().getSelectedModes().equals(b.getModes().getSelectedModes());
+        }
+    }
 
     void removeDominated(java.util.List<MCTSNodeNextAction> moves) {
+        allocations.removeIf(sample -> !moves.contains(sample.move));
+        Set<MCTSNodeNextAction> dominated = new java.util.HashSet<>();
+        for (Allocation sample : allocations) {
+            if (sample.life < initial.getPlayer(actor).getLife()
+                    && allocations.stream().anyMatch(other -> other.improves(sample))) {
+                dominated.add(sample.move);
+            }
+        }
         moves.removeIf(move -> {
+            if (dominated.contains(move)) {
+                search.note(initial, move, "same payment with better allocation");
+                return true;
+            }
             if (!variable.dominated(move)) {
                 return false;
             }
@@ -173,7 +213,8 @@ final class MaterialReview {
                 }
             }
         }
-        if (!verify && responding && !(temporary && grant) && !shield) {
+        boolean reviewSetup = root && ability instanceof SpellAbility && targets.isEmpty();
+        if (!verify && responding && !reviewSetup && !(temporary && grant) && !shield) {
             return null;
         }
         // Resolve the existing stack first on a sibling copy. An unrelated
@@ -253,6 +294,20 @@ final class MaterialReview {
                 return "incomplete tactical comparison";
             }
             return null;
+        }
+
+        if (root && spell && !responding) {
+            ResolutionAudit audit = ((ComputerPlayer) after.getPlayer(actor)).resolutionAudit();
+            if (audit != null && audit.wasted(initial, after, actor)) {
+                return "no usable resolution";
+            }
+            if (ability.getTargets().size() > 1 && !ability.isModal()) {
+                allocations.add(new Allocation(move, after.getPlayer(actor), advantage(after)));
+            }
+        }
+        if (reviewSetup && !throughDamage && !advanceToAttack
+                && ResolutionAudit.pending(after, ability.getSourceId()) && !hasContinuation(after, move)) {
+            return "no demonstrated follow-up before expiry";
         }
 
         if (root && spell && !responding && target != null && !friendly
@@ -607,13 +662,60 @@ final class MaterialReview {
         return settle(move, null);
     }
 
+    // Ask the engine to execute the next legal choices after paying the
+    // setup cost. Merely having something in hand is insufficient.
+    private boolean hasContinuation(Game after, PriorityNextAction setup) {
+        payoffSource = setup.ability().getSourceId();
+        boolean originalSettled = settled;
+        try {
+            // Some pending work needs no further action. Give it a chance to
+            // fire naturally before testing voluntary continuations.
+            waitingForExpiry = true;
+            payoffTriggered = false;
+            Game idle = settle(after, null, null);
+            waitingForExpiry = false;
+            if (payoffTriggered || idle != null && idle.getPlayer(actor).hasWon()) {
+                return true;
+            }
+            boolean triggered = false;
+            for (MCTSNodeNextAction candidate : PriorityNextAction.choices((MCTSPlayer) after.getPlayer(actor), after)) {
+                if (expired()) {
+                    break;
+                }
+                if (!candidate.isPass()) {
+                    payoffTriggered = false;
+                    Game result = settle(after, (PriorityNextAction) candidate, null);
+                    if (result != null && result.getTotalErrorsCount() == initial.getTotalErrorsCount()) {
+                        if (result.getPlayer(actor).hasWon()) {
+                            search.winningSetup = setup;
+                            return true;
+                        }
+                        triggered |= payoffTriggered;
+                    }
+                }
+            }
+            return triggered;
+        } finally {
+            payoffSource = null;
+            waitingForExpiry = false;
+            settled = originalSettled;
+        }
+    }
+
     private Game settle(PriorityNextAction move, ResolutionChoices trial) {
+        return settle(initial, move, trial);
+    }
+
+    private Game settle(Game base, PriorityNextAction move, ResolutionChoices trial) {
         if (expired()) {
             return null;
         }
         search.countProbe();
-        Game after = initial.createSimulationForAI();
-        after.setGameOptions(initial.getOptions().copy());
+        Game after = base.createSimulationForAI();
+        after.setGameOptions(base.getOptions().copy());
+        if (move != null && move.ability() instanceof SpellAbility) {
+            ((ComputerPlayer) after.getPlayer(actor)).observeResolution(move.ability().getSourceId());
+        }
         settled = false;
         steps = 0;
         if (trial != null) {
@@ -687,6 +789,10 @@ final class MaterialReview {
             game.pause();
             return false;
         }
+        if (waitingForExpiry && decision != NextAction.PRIORITY && !expired()
+                && game.getTurnNum() == initial.getTurnNum() && ++steps <= 32) {
+            return false;
+        }
         if (decision != NextAction.PRIORITY || expired() || ++steps > 32
                 || game.getTurnNum() != initial.getTurnNum()) {
             game.pause();
@@ -699,11 +805,11 @@ final class MaterialReview {
                 return true;
             }
         }
-        if (payoffSource != null && game.getStack().stream().anyMatch(s ->
-                payoffSource.equals(s.getSourceId()) && s.getStackAbility() instanceof mage.abilities.DelayedTriggeredAbility)) {
+        if (payoffSource != null && ResolutionAudit.triggered(game, payoffSource)) {
             payoffTriggered = true;
         }
-        if (throughDamage && game.getTurnStepType().isBefore(PhaseStep.END_COMBAT)) {
+        if ((waitingForExpiry && !payoffTriggered)
+                || (throughDamage && game.getTurnStepType().isBefore(PhaseStep.END_COMBAT))) {
             player.pass(game);
             return false;
         }

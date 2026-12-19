@@ -64,6 +64,7 @@ final class MCTSExecutor {
     private boolean terminal;
     private int confirmations;
     private String winningAttack;
+    PriorityNextAction winningSetup;
     private boolean stoppedEarly;
     private boolean extended;
 
@@ -330,6 +331,10 @@ final class MCTSExecutor {
                 }
             }
             reviewPriority(initial, moves, start, budget / 3);
+            if (winningSetup != null && moves.contains(winningSetup)) {
+                note(initial, winningSetup, "winning continuation in resolution review");
+                return winningSetup;
+            }
             if (checkFollowUp) {
                 // Replay a material improvement through the same declaration
                 // window. Never substitute a rollout's cooperative reply.

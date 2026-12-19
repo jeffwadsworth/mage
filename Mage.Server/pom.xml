@@ -33,7 +33,6 @@
             <groupId>${project.groupId}</groupId>
             <artifactId>mage-player-ai</artifactId>
             <version>${project.version}</version>
-            <scope>runtime</scope>
         </dependency>
         <dependency>
             <groupId>${project.groupId}</groupId>

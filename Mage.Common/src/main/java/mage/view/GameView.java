@@ -41,6 +41,22 @@ public class GameView implements Serializable {
     // Only the replay initialization message carries the decision index.
     private List<mage.game.GameStates.Decision> replayDecisions;
 
+    private DuelView duel;
+    private boolean duelHost;
+
+    public DuelView getDuel() {
+        return duel;
+    }
+
+    public boolean isDuelHost() {
+        return duelHost;
+    }
+
+    public void setDuel(DuelView duel, boolean host) {
+        this.duel = duel;
+        this.duelHost = host;
+    }
+
     public static final class AiSeat implements Serializable {
         private static final long serialVersionUID = 1L;
         public final UUID id;

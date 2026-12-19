@@ -27,7 +27,7 @@ public class PriorityTimer extends TimerTask {
     private int count;
     private int bufferCount = 0;
     private Action taskOnTick;
-    private States state = States.NONE;
+    private volatile States state = States.NONE;
 
     enum States {
         NONE,
@@ -61,6 +61,10 @@ public class PriorityTimer extends TimerTask {
             throw new IllegalStateException("Timer has already finished its work");
         }
         state = States.RUNNING;
+    }
+
+    public boolean isRunning() {
+        return state == States.RUNNING;
     }
 
     public void pause() {

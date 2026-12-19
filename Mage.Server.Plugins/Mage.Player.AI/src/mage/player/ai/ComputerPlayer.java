@@ -46,6 +46,41 @@ import java.util.stream.Collectors;
  * @author BetaSteward_at_googlemail.com, JayDi85
  */
 public class ComputerPlayer extends PlayerImpl {
+    private static final long serialVersionUID = -4941102645225432457L;
+
+    // Installed only on a disposable branch. Do not inherit observations when
+    // copying a player into an independent continuation.
+    private transient ResolutionAudit audit;
+
+    final ResolutionAudit resolutionAudit() {
+        return audit;
+    }
+
+    final ResolutionAudit observeResolution(UUID source) {
+        audit = new ResolutionAudit(source);
+        return audit;
+    }
+
+    @Override
+    public boolean triggerAbility(TriggeredAbility ability, Game game) {
+        boolean unavailable = audit != null && audit.source.equals(ability.getSourceId())
+                && !ability.getTargets().isEmpty() && !ability.canChooseTarget(game, getId());
+        boolean success = super.triggerAbility(ability, game);
+        if (unavailable && !success) {
+            audit.missingChoice = true;
+        }
+        return success;
+    }
+
+    @Override
+    public boolean cast(SpellAbility ability, Game game, boolean noMana, ApprovingObject approval) {
+        boolean success = super.cast(ability, game, noMana, approval);
+        if (audit != null && !success && (ability == null || !audit.source.equals(ability.getSourceId()))) {
+            audit.failedContinuation = true;
+        }
+        return success;
+    }
+
     protected StrategicPlan strategy;
     private UUID intended;
     private UUID exchangeSource;

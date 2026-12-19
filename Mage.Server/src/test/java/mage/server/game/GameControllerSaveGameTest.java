@@ -33,6 +33,34 @@ import static org.assertj.core.api.Assertions.assertThat;
  */
 public class GameControllerSaveGameTest {
 
+    private static Object roundTrip(Object value) throws Exception {
+        java.io.ByteArrayOutputStream bytes = new java.io.ByteArrayOutputStream();
+        try (java.io.ObjectOutputStream output = new java.io.ObjectOutputStream(bytes)) {
+            output.writeObject(value);
+        }
+        try (ObjectInputStream input = new ObjectInputStream(new java.io.ByteArrayInputStream(bytes.toByteArray()))) {
+            return input.readObject();
+        }
+    }
+
+    @Test
+    void saveTokenFactory() throws Exception {
+        Card card = new mage.cards.s.SkyclaveApparition(UUID.randomUUID(),
+                new CardSetInfo("Skyclave Apparition", "ZNR", "39", Rarity.RARE));
+        assertThat(((Card) roundTrip(card)).getName()).isEqualTo(card.getName());
+    }
+
+    @Test
+    void savePendingCounters() throws Exception {
+        UUID player = UUID.randomUUID();
+        mage.game.events.AddCountersEvent event = new mage.game.events.AddCountersEvent(
+                UUID.randomUUID(), player, java.util.Collections.emptyList());
+        event.addCounters(mage.counters.CounterType.P1P1.createInstance(3), player, null, true);
+        mage.game.events.AddCountersEvent loaded = (mage.game.events.AddCountersEvent) roundTrip(event);
+        assertThat(loaded.getCounters().get(0).getCount()).isEqualTo(3);
+        assertThat(loaded.getCounters().get(0).getPlayerId()).isEqualTo(player);
+    }
+
     @Test
     void replayPreservesLinkedRooms(@TempDir Path directory) {
         Game game = new TwoPlayerDuel(MultiplayerAttackOption.LEFT, RangeOfInfluence.ALL,

@@ -13,6 +13,62 @@ public class MonteMaterialTest extends CardTestPlayerBaseWithMonteCarloAIHelps {
     }
 
     @Test
+    public void holdExpiringSetupDuringOpposingResponse() {
+        addCard(Zone.BATTLEFIELD, playerA, "Island", 2);
+        addCard(Zone.BATTLEFIELD, playerA, "Plains", 3);
+        addCard(Zone.HAND, playerA, "Teferi, Hero of Dominaria");
+        addCard(Zone.BATTLEFIELD, playerB, "Mountain");
+        addCard(Zone.BATTLEFIELD, playerB, "Island");
+        addCard(Zone.BATTLEFIELD, playerB, "Young Pyromancer");
+        addCard(Zone.HAND, playerB, "Galvanic Iteration");
+        castSpell(1, PhaseStep.POSTCOMBAT_MAIN, playerA, "Teferi, Hero of Dominaria");
+        aiPlayStep(1, PhaseStep.POSTCOMBAT_MAIN, playerB);
+        setStopAt(1, PhaseStep.END_TURN);
+        execute();
+        assertHandCount(playerB, "Galvanic Iteration", 1);
+    }
+
+    @Test
+    public void spendSetupWhenItEnablesAWin() {
+        addCard(Zone.BATTLEFIELD, playerA, "Mountain", 2);
+        addCard(Zone.BATTLEFIELD, playerA, "Island");
+        addCard(Zone.HAND, playerA, "Galvanic Iteration");
+        addCard(Zone.HAND, playerA, "Lightning Bolt");
+        setLife(playerB, 6);
+        mainPhase();
+        assertWonTheGame(playerA);
+    }
+
+    @Test
+    public void saveTargetlessEntry() {
+        addCard(Zone.BATTLEFIELD, playerA, "Plains");
+        addCard(Zone.HAND, playerA, "Portable Hole");
+        mainPhase();
+        assertHandCount(playerA, "Portable Hole", 1);
+    }
+
+    @Test
+    public void waitForFollowUpInsteadOfSpendingSetupAlone() {
+        addCard(Zone.BATTLEFIELD, playerA, "Mountain");
+        addCard(Zone.BATTLEFIELD, playerA, "Island");
+        addCard(Zone.BATTLEFIELD, playerA, "Young Pyromancer");
+        addCard(Zone.HAND, playerA, "Galvanic Iteration");
+        mainPhase();
+        assertHandCount(playerA, "Galvanic Iteration", 1);
+    }
+
+    @Test
+    public void chooseDamageAndDrawRecipientsIndependently() {
+        addCard(Zone.BATTLEFIELD, playerA, "Mountain", 3);
+        addCard(Zone.BATTLEFIELD, playerA, "Island", 2);
+        addCard(Zone.BATTLEFIELD, playerB, "Llanowar Elves");
+        addCard(Zone.HAND, playerA, "Expansion // Explosion");
+        mainPhase();
+        assertLife(playerA, 20);
+        assertGraveyardCount(playerB, "Llanowar Elves", 1);
+    }
+
+    @Test
     public void clearBlockerBeforeLargeDeclarationInsteadOfAssumingSampledLethal() {
         setLife(playerB, 4);
         addCard(Zone.BATTLEFIELD, playerA, "Forest", 5);

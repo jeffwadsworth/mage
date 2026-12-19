@@ -98,6 +98,12 @@ final class MadTurnSearch {
     private final Map<String, String> preferred;
     private boolean checkDefense;
     private boolean preview;
+    private static final int RESOLUTION_ONLY = -1;
+    private boolean hasFallback;
+    private UUID setupSource;
+    private boolean pendingSetup;
+    private boolean usedSetup;
+    private final Set<String> wasted = new HashSet<>();
     private boolean priorityPreview;
     private boolean previewContinuation;
     private boolean counterattack;
@@ -236,6 +242,19 @@ final class MadTurnSearch {
             return; // No creature can make a declaration.
         }
         Decision root = new Decision(perspective, Boolean.TRUE.equals(attack), plays);
+        // A reply tree for pass alone can exhaust the window. Obtain a
+        // comparable, settled fallback for each direct choice first.
+        if (plays != null && checkDefense && game.getStack().isEmpty()
+                && (game.getTurnStepType() == PhaseStep.PRECOMBAT_MAIN
+                || game.getTurnStepType() == PhaseStep.POSTCOMBAT_MAIN)) {
+            throughDamage = false;
+            expand(game, root, RESOLUTION_ONLY, Integer.MIN_VALUE, Integer.MAX_VALUE, true);
+            hasFallback = published != null;
+            rootPass = null;
+            if (interrupted) {
+                return;
+            }
+        }
         // A narrow choice between independent actions can afford one follow-up.
         // A large family of variants instead needs breadth before replies.
         int distinct = plays == null ? 0 : (int) plays.stream().map(Ability::getOriginalId).distinct().count();
@@ -336,20 +355,7 @@ final class MadTurnSearch {
         } else if (throughDamage || !game.getStack().isEmpty()) {
             sim.getPlayer(perspective).pass(sim);
         }
-        if (throughDamage || !sim.getStack().isEmpty()) {
-            resolving = true;
-            resolved = false;
-            priorities = 0;
-            try {
-                sim.getTurn().resumePlay(sim, true);
-                if (!resolved) {
-                    return null;
-                }
-            } finally {
-                resolving = false;
-            }
-        }
-        if (sim.checkIfGameIsOver() || sim.getTotalErrorsCount() != game.getTotalErrorsCount()) {
+        if (!settle(sim) || sim.checkIfGameIsOver() || sim.getTotalErrorsCount() != game.getTotalErrorsCount()) {
             return null;
         }
         // Normalize only the payment and priority cursor on this disposable
@@ -371,7 +377,26 @@ final class MadTurnSearch {
                 + "/" + sim.getPlayer(perspective).getManaPool();
     }
 
+    private boolean settle(Game sim) {
+        if (!throughDamage && sim.getStack().isEmpty()) {
+            return true;
+        }
+        resolving = true;
+        resolved = false;
+        priorities = 0;
+        try {
+            sim.getTurn().resumePlay(sim, true);
+            return resolved || sim.checkIfGameIsOver();
+        } finally {
+            resolving = false;
+        }
+    }
+
     void priority(Game game, UUID actor) {
+        if (setupSource != null && !counterattack && game.getTurnNum() == firstTurn) {
+            pendingSetup |= ResolutionAudit.pending(game, setupSource);
+            usedSetup |= ResolutionAudit.triggered(game, setupSource);
+        }
         if (resolving) {
             resolved = game.getStack().isEmpty()
                     && (!throughDamage || !game.getTurnStepType().isBefore(PhaseStep.END_COMBAT));
@@ -628,6 +653,8 @@ final class MadTurnSearch {
             Game sim = copy(game);
             sim.getState().resume();
             int nextDepth = depth;
+            ResolutionAudit audit = depth == RESOLUTION_ONLY && move.play instanceof mage.abilities.SpellAbility
+                    ? ((ComputerPlayer) sim.getPlayer(actor)).observeResolution(move.play.getSourceId()) : null;
             if (move.play == null) {
                 if (!apply(sim, actor, decision.attack, move.plan) || !legal(sim, actor, decision.attack)) {
                     continue;
@@ -669,7 +696,48 @@ final class MadTurnSearch {
             // A fail-low bound equal to the incumbent is insufficient to
             // replace it on a tie. Search one point below it at the root.
             int lower = root && alpha > Integer.MIN_VALUE ? alpha - 1 : alpha;
-            Integer value = finish(sim, nextDepth, lower, beta);
+            Integer value;
+            if (depth == RESOLUTION_ONLY) {
+                if (!settle(sim) || sim.getTotalErrorsCount() != game.getTotalErrorsCount()) {
+                    continue;
+                }
+                if (audit != null && audit.wasted(game, sim, actor)) {
+                    wasted.add(move.key());
+                    continue;
+                }
+                // This short comparison stops before a follow-up is possible.
+                // Leave expiring work to the continuation search, even when
+                // the immediate score is inflated by incidental changes.
+                if (audit != null && move.play.getTargets().isEmpty()
+                        && ResolutionAudit.pending(sim, audit.source) && !sim.checkIfGameIsOver()) {
+                    continue;
+                }
+                value = evaluate(sim, actor);
+            } else {
+                if (root && !wasted.isEmpty() && wasted.contains(move.key())) {
+                    continue;
+                }
+                // Observe the continuation actually explored, including
+                // responses on other players' turns. Do not credit a setup
+                // merely for consuming an action in the reply search.
+                boolean observe = root && move.play instanceof mage.abilities.SpellAbility
+                        && move.play.getTargets().isEmpty();
+                if (observe) {
+                    setupSource = move.play.getSourceId();
+                    pendingSetup = usedSetup = false;
+                }
+                try {
+                    value = finish(sim, nextDepth, lower, beta);
+                } finally {
+                    if (observe) {
+                        setupSource = null;
+                    }
+                }
+                if (observe && pendingSetup && !usedSetup && value != null
+                        && value != GameStateEvaluator2.WIN_GAME_SCORE) {
+                    continue;
+                }
+            }
             if (value == null || interrupted) {
                 continue;
             }
@@ -707,7 +775,7 @@ final class MadTurnSearch {
                     }
                 }
             }
-            if (root && !completedDepth) {
+            if (root && !completedDepth && !hasFallback) {
                 publish(best);
             }
             if (maximize) {

@@ -21,9 +21,13 @@ import java.util.function.Function;
  */
 public class CreateXXTokenExiledEffectManaValueEffect extends OneShotEffect {
 
-    private final Function<Integer, Token> tokenMaker;
+    @FunctionalInterface
+    public interface TokenFactory extends Function<Integer, Token>, java.io.Serializable {
+    }
 
-    public CreateXXTokenExiledEffectManaValueEffect(Function<Integer, Token> tokenMaker, String description) {
+    private final TokenFactory tokenMaker;
+
+    public CreateXXTokenExiledEffectManaValueEffect(TokenFactory tokenMaker, String description) {
         super(Outcome.Benefit);
         this.tokenMaker = tokenMaker;
         staticText = "the exiled card's owner creates an X/X " + description +

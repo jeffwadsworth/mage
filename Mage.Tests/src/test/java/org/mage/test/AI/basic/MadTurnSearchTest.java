@@ -7,6 +7,105 @@ import org.mage.test.serverside.base.CardTestPlayerBaseWithAIHelps;
 
 public class MadTurnSearchTest extends CardTestPlayerBaseWithAIHelps {
     @Test
+    public void avoidUnverifiedSetupInMainPhaseFallback() {
+        addCard(Zone.BATTLEFIELD, playerA, "Island");
+        addCard(Zone.BATTLEFIELD, playerA, "Mountain");
+        addCard(Zone.BATTLEFIELD, playerA, "Third Path Iconoclast", 2);
+        addCard(Zone.HAND, playerA, "Galvanic Iteration");
+        playMain();
+        assertHandCount(playerA, "Galvanic Iteration", 1);
+    }
+
+    @Test
+    public void holdExpiringSetupDuringOpposingResponse() {
+        addCard(Zone.BATTLEFIELD, playerA, "Island", 2);
+        addCard(Zone.BATTLEFIELD, playerA, "Plains", 3);
+        addCard(Zone.HAND, playerA, "Teferi, Hero of Dominaria");
+        addCard(Zone.BATTLEFIELD, playerB, "Mountain");
+        addCard(Zone.BATTLEFIELD, playerB, "Island");
+        addCard(Zone.BATTLEFIELD, playerB, "Young Pyromancer");
+        addCard(Zone.HAND, playerB, "Galvanic Iteration");
+        castSpell(1, PhaseStep.POSTCOMBAT_MAIN, playerA, "Teferi, Hero of Dominaria");
+        aiPlayStep(1, PhaseStep.POSTCOMBAT_MAIN, playerB);
+        setStopAt(1, PhaseStep.END_TURN);
+        execute();
+        assertHandCount(playerB, "Galvanic Iteration", 1);
+    }
+
+    @Test
+    public void keepIndependentBenefitOfEmptyEntry() {
+        addCard(Zone.BATTLEFIELD, playerA, "Plains", 3);
+        addCard(Zone.HAND, playerA, "Skyclave Apparition");
+        playMain();
+        assertPermanentCount(playerA, "Skyclave Apparition", 1);
+    }
+
+    @Test
+    public void allowLegalContinuation() {
+        addCard(Zone.BATTLEFIELD, playerA, "Mountain", 4);
+        addCard(Zone.GRAVEYARD, playerA, "Lightning Bolt");
+        addCard(Zone.HAND, playerA, "Mizzix's Mastery");
+        setLife(playerB, 3);
+        playMain();
+        assertWonTheGame(playerA);
+    }
+
+    @Test
+    public void preserveEmptyVariableDeployments() {
+        addCard(Zone.HAND, playerA, "Hallowed Fountain");
+        addCard(Zone.HAND, playerA, "Island");
+        addCard(Zone.HAND, playerA, "Cranial Plating");
+        addCard(Zone.HAND, playerA, "Urza, Lord High Artificer");
+        addCard(Zone.HAND, playerA, "Walking Ballista");
+        addCard(Zone.HAND, playerA, "Hangarback Walker");
+        addCard(Zone.HAND, playerA, "Arcbound Worker");
+        playMain();
+        assertHandCount(playerA, "Walking Ballista", 1);
+        assertHandCount(playerA, "Hangarback Walker", 1);
+        assertPermanentCount(playerA, "Arcbound Worker", 1);
+    }
+
+    @Test
+    public void saveTargetlessEntry() {
+        addCard(Zone.BATTLEFIELD, playerA, "Plains");
+        addCard(Zone.BATTLEFIELD, playerB, "Forest");
+        addCard(Zone.HAND, playerA, "Portable Hole");
+        playMain();
+        assertHandCount(playerA, "Portable Hole", 1);
+    }
+
+    @Test
+    public void developBeforeComparingReplies() {
+        addCard(Zone.BATTLEFIELD, playerA, "Forest", 2);
+        addCard(Zone.BATTLEFIELD, playerA, "Swamp");
+        addCard(Zone.HAND, playerA, "Swamp");
+        addCard(Zone.HAND, playerA, "Meren of Clan Nel Toth", 2);
+        addCard(Zone.HAND, playerA, "Victimize");
+        addCard(Zone.BATTLEFIELD, playerB, "Grizzly Bears", 3);
+        playMain();
+        assertPermanentCount(playerA, "Swamp", 2);
+        assertPermanentCount(playerA, "Meren of Clan Nel Toth", 1);
+    }
+
+    @Test
+    public void preserveResourceWhenFollowUpIsForbidden() {
+        addCard(Zone.BATTLEFIELD, playerA, "Mountain", 4);
+        addCard(Zone.BATTLEFIELD, playerA, "Third Path Iconoclast");
+        addCard(Zone.BATTLEFIELD, playerB, "Teferi, Time Raveler");
+        addCard(Zone.GRAVEYARD, playerA, "Lightning Bolt");
+        addCard(Zone.HAND, playerA, "Mizzix's Mastery");
+        playMain();
+        assertHandCount(playerA, "Mizzix's Mastery", 1);
+        assertGraveyardCount(playerA, "Lightning Bolt", 1);
+    }
+
+    private void playMain() {
+        aiPlayStep(1, PhaseStep.PRECOMBAT_MAIN, playerA);
+        setStopAt(1, PhaseStep.BEGIN_COMBAT);
+        execute();
+    }
+
+    @Test
     public void protectAgainstCostlyButNonlethalReply() {
         setLife(playerA, 13);
         setLife(playerB, 16);

@@ -218,7 +218,10 @@ final class MadTurnSearch {
         }
         checkDefense = !Boolean.FALSE.equals(attack) && game.getPlayers().size() == 2
                 && perspective.equals(game.getActivePlayerId());
-        race = checkDefense && (attack == null || crowded(game) && game.getPlayers().values().stream().allMatch(p ->
+        // Compare the full reply when behind, too. A survival-only window cannot
+        // distinguish stabilizing from taking a large but nonlethal loss.
+        race = checkDefense && (attack == null || evaluate(game, perspective) < 0
+                || crowded(game) && game.getPlayers().values().stream().allMatch(p ->
                 game.getBattlefield().getAllActivePermanents(p.getId()).stream()
                         .filter(c -> c.isCreature(game) && c.getPower().getValue() > 0).limit(3).count() == 3));
         List<Ability> plays = attack == null ? options(game, perspective) : null;

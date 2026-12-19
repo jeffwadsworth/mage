@@ -25,6 +25,7 @@ final class CombatProbe {
     private int blockIndex;
     private int trickIndex;
     private int blockCount;
+    private int truncatedCapacity;
     private int trickCount;
     private String reply;
     private boolean lost;
@@ -33,58 +34,66 @@ final class CombatProbe {
     private boolean finished;
 
     MCTSNodeNextAction findFinish(List<MCTSNodeNextAction> moves) {
-        MCTSNodeNextAction sampled = sampledFinish(moves);
-        return sampled != null ? sampled : openLethal(moves);
-    }
-
-    // When enumeration hits the cap, test the generator's leading candidates
-    // against separated replies. This is a sample, not an exhaustive proof.
-    private MCTSNodeNextAction sampledFinish(List<MCTSNodeNextAction> moves) {
-        if (moves.size() < MCTSNextActionFactory.MAX_ACTIONS) {
-            return null;
-        }
-        for (int i = 0; i < 4 && !expired(); i++) {
-            MCTSNodeNextAction candidate = moves.get(i);
-            if (sampledFinish(candidate)) {
-                return candidate;
-            }
-        }
-        return null;
-    }
-
-    private boolean sampledFinish(MCTSNodeNextAction candidate) {
-        if (play(candidate, 0, -1) != 1 || expired() || blockCount < 1) {
-            return false;
-        }
-        int replies = blockCount;
-        int samples = Math.min(5, replies);
-        for (int i = 1; i < samples; i++) {
-            int index = i * (replies - 1) / (samples - 1);
-            if (play(candidate, index, -1) != 1 || expired() || blockCount != replies) {
-                return false;
-            }
-        }
-        return true;
-    }
-
-    // For smaller lists require a win with no blocking choice. A
-    // truncated enumeration or an optimistic score cannot certify lethal.
-    private MCTSNodeNextAction openLethal(List<MCTSNodeNextAction> moves) {
         UUID defender = initial.getOpponents(actor, true).iterator().next();
         int life = initial.getPlayer(defender).getLife();
-        List<MCTSNodeNextAction> order = new ArrayList<>(moves);
-        order.sort(java.util.Comparator.comparingInt(m -> ((SelectAttackersNextAction) m).size()));
-        for (MCTSNodeNextAction move : order) {
+        if (moves.size() >= MCTSNextActionFactory.MAX_ACTIONS
+                && initial.getBattlefield().getAllActivePermanents(actor).stream()
+                .mapToInt(p -> Math.max(0, p.getPower().getValue())).sum() < life) {
+            return null;
+        }
+        List<SelectAttackersNextAction> candidates = new ArrayList<>();
+        for (MCTSNodeNextAction move : moves) {
+            SelectAttackersNextAction attack = (SelectAttackersNextAction) move;
+            if (attack.size() > 0 && attack.powerAgainst(initial, defender) >= life) {
+                candidates.add(attack);
+            }
+        }
+        // Prefer compact declarations with the same pressure. Extra assignments
+        // can multiply the reply space without changing the result.
+        candidates.sort(java.util.Comparator.comparingInt((SelectAttackersNextAction attack) ->
+                attack.powerAgainst(initial, defender)).reversed().thenComparingInt(SelectAttackersNextAction::size));
+        for (SelectAttackersNextAction attack : candidates) {
             if (expired() || remaining <= 0) {
                 break;
             }
-            SelectAttackersNextAction attack = (SelectAttackersNextAction) move;
-            if (attack.size() > 0 && attack.powerAgainst(initial, defender) >= life
-                    && play(attack, 0, -1) == 1 && blockCount == 1 && !expired()) {
+            if (winsAgainstReplies(attack, defender, life)) {
                 return attack;
             }
         }
         return null;
+    }
+
+    private boolean winsAgainstReplies(SelectAttackersNextAction attack, UUID defender, int life) {
+        int replies = 1;
+        java.util.Set<String> tested = new java.util.HashSet<>();
+        for (int i = 0; i < replies; i++) {
+            if (play(attack, i, -1) != 1 || expired() || blockCount < 1 || !tested.add(reply)) {
+                return false;
+            }
+            if (truncatedCapacity >= 0) {
+                // A sample alone cannot establish a finish. Give the opponent
+                // perfect coverage of the largest contributions, even if those
+                // assignments are not jointly legal. Still check spread replies
+                // in the engine for consequences outside this estimate.
+                if (i != 0 || attack.powerAgainst(initial, defender, truncatedCapacity) < life) {
+                    return false;
+                }
+                int count = blockCount;
+                int samples = Math.min(5, count);
+                for (int j = 1; j < samples; j++) {
+                    if (play(attack, j * (count - 1) / (samples - 1), -1) != 1
+                            || expired() || blockCount != count || !tested.add(reply)) {
+                        return false;
+                    }
+                }
+                return true;
+            }
+            if (blockCount - i - 1 > remaining || (i > 0 && replies != blockCount)) {
+                return false;
+            }
+            replies = blockCount;
+        }
+        return true;
     }
 
     boolean improved(String key) {
@@ -273,6 +282,7 @@ final class CombatProbe {
         trickIndex = trick;
         decisions = trickCount = 0;
         blockCount = 1;
+        truncatedCapacity = -1;
         blocked = complete = false;
         reply = null;
         if (!attack.apply(game.getPlayer(actor), game)) {
@@ -311,7 +321,7 @@ final class CombatProbe {
             return false;
         }
         if (decision == NextAction.SELECT_BLOCKERS) {
-            List<MCTSNodeNextAction> options = SelectBlockersNextAction.choices(player, game);
+            List<MCTSNodeNextAction> options = SelectBlockersNextAction.choices(player, game, capacity -> truncatedCapacity = capacity);
             blockCount = options.size();
             if (!blocked && blockIndex < blockCount) {
                 blocked = true;

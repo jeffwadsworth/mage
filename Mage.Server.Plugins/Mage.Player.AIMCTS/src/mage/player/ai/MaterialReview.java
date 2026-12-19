@@ -64,10 +64,10 @@ final class MaterialReview {
     }
     private boolean checkedCombat;
 
-    Game toAttackers() {
+    Game toAttackers(PriorityNextAction move) {
         advanceToAttack = true;
         throughDamage = false;
-        Game game = settle(null);
+        Game game = settle(move);
         advanceToAttack = false;
         return settled && game != null && !expired() && game.getTotalErrorsCount() == initial.getTotalErrorsCount()
                 ? game : null;
@@ -219,7 +219,11 @@ final class MaterialReview {
                 && initial.getPlayer(actor).getHand().contains(ability.getSourceId())
                 && initial.getCard(ability.getSourceId()) != null
                 && initial.getCard(ability.getSourceId()).isPermanent(initial);
-        if (!deployment && !verify && !free && !shield && !preview && !sacrifice && !friendly && !grant
+        boolean paidActivation = root && !spell && !free && !responding && temporary
+                && !ability.getManaCostsToPay().isEmpty();
+        boolean canChangePosition = root && !responding && !spell && actor.equals(initial.getActivePlayerId())
+                && initial.getTurnStepType().isBefore(PhaseStep.DECLARE_ATTACKERS);
+        if (!canChangePosition && !paidActivation && !deployment && !verify && !free && !shield && !preview && !sacrifice && !friendly && !grant
                 && (!spell || initial.getCard(ability.getSourceId()) == null
                 || initial.getCard(ability.getSourceId()).isPermanent(initial))) {
             return null;
@@ -407,6 +411,19 @@ final class MaterialReview {
         boolean lost = initial.getBattlefield().getAllActivePermanents(actor).stream()
                 .anyMatch(p -> after.getPermanent(p.getId()) == null);
         double net = advantage(after) - advantage(initial);
+        if (root && settled && !responding && net > 0) {
+            search.considerFinish(move, after);
+        }
+        if (paidActivation && settled && net <= 0 && !visibleChange(initial, after, ability.getSourceId())) {
+            // An invisible, expiring change needs evidence beyond a noisy
+            // rollout. Preserve changes to actual available declarations.
+            boolean changed = initial.getBattlefield().getAllActivePermanents(actor).stream()
+                    .anyMatch(p -> after.getPermanent(p.getId()) != null
+                            && changesBlocks(initial, after, p, after.getPermanent(p.getId())));
+            if (!changed) {
+                search.requireEvidence(move);
+            }
+        }
         if (root && spell && !ability.isModal() && !lost && !selfDamage && net <= 0
                 && targets.isEmpty() && !visibleChange(initial, after, ability.getSourceId())) {
             // Some engine effects return success even when the affected set
@@ -414,10 +431,15 @@ final class MaterialReview {
             search.requireEvidence(move);
         }
         if (root && !lost && !selfDamage && !responding) {
-            if (free && net > 0 && after.getPlayer(actor).getLife() >= initial.getPlayer(actor).getLife()
+            Permanent prior = initial.getPermanent(ability.getSourceId());
+            Permanent result = after.getPermanent(ability.getSourceId());
+            boolean grew = free && settled && !ability.getCosts().isEmpty() && prior != null && result != null
+                    && actor.equals(result.getControllerId())
+                    && result.getCounters(after).getTotalCount() > prior.getCounters(initial).getTotalCount();
+            if (free && net >= 0 && after.getPlayer(actor).getLife() >= initial.getPlayer(actor).getLife()
                     && after.getPlayer(actor).getHand().size() >= initial.getPlayer(actor).getHand().size()
-                    && after.getBattlefield().getAllActivePermanents(actor).size()
-                    > initial.getBattlefield().getAllActivePermanents(actor).size()) {
+                    && (grew || net > 0 && after.getBattlefield().getAllActivePermanents(actor).size()
+                    > initial.getBattlefield().getAllActivePermanents(actor).size())) {
                 search.verifiedGain(move);
             }
             if (!expired() && !ability.getManaCostsToPay().getVariableCosts().isEmpty()

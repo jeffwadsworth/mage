@@ -7,6 +7,20 @@ import org.mage.test.serverside.base.CardTestPlayerBaseWithAIHelps;
 
 public class MadTurnSearchTest extends CardTestPlayerBaseWithAIHelps {
     @Test
+    public void protectAgainstCostlyButNonlethalReply() {
+        setLife(playerA, 13);
+        setLife(playerB, 16);
+        addCard(Zone.BATTLEFIELD, playerA, "Guardian of the Great Conduit");
+        addCard(Zone.BATTLEFIELD, playerB, "Trained Armodon", 1, true);
+        addCard(Zone.BATTLEFIELD, playerB, "Grizzly Bears", 2, true);
+        aiPlayStep(1, PhaseStep.DECLARE_ATTACKERS, playerA);
+        setStopAt(1, PhaseStep.POSTCOMBAT_MAIN);
+        execute();
+        assertTapped("Guardian of the Great Conduit", false);
+        assertLife(playerB, 16);
+    }
+
+    @Test
     public void endStepWinEvenWhenCombatDamageIsPreventedByBlocking() {
         setLife(playerA, 35);
         addCard(Zone.BATTLEFIELD, playerA, "Angel of Destiny");

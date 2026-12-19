@@ -118,6 +118,22 @@ final class MCTSExecutor {
     private MaterialReview review;
     private String plannedAttack;
     private String rolloutAttack;
+    private final java.util.Set<String> finishingCandidates = new java.util.HashSet<>();
+
+    void considerFinish(PriorityNextAction move, Game resolved) {
+        if (!resolved.getStack().isEmpty() || !actor.equals(resolved.getActivePlayerId())
+                || !resolved.getTurnStepType().isBefore(mage.constants.PhaseStep.DECLARE_ATTACKERS)
+                || resolved.getOpponents(actor, true).size() != 1) {
+            return;
+        }
+        int pressure = resolved.getBattlefield().getAllActivePermanents(actor).stream()
+                .filter(p -> p.isCreature(resolved) && !p.isTapped())
+                .mapToInt(p -> Math.max(0, p.getPower().getValue())).sum();
+        if (pressure >= resolved.getPlayer(resolved.getOpponents(actor, true).iterator().next()).getLife()) {
+            finishingCandidates.add(move.key);
+        }
+    }
+
     private final Map<String, Double> immediate = new HashMap<>();
     private final java.util.Set<String> deployments = new java.util.HashSet<>();
 
@@ -214,10 +230,14 @@ final class MCTSExecutor {
     }
 
     private MCTSNodeNextAction findFinish(Game game, List<MCTSNodeNextAction> attacks) {
+        return findFinish(game, attacks, budget / 6);
+    }
+
+    private MCTSNodeNextAction findFinish(Game game, List<MCTSNodeNextAction> attacks, long limit) {
         if (!game.getCombat().getGroups().isEmpty() || game.getOpponents(actor, true).size() != 1) {
             return null;
         }
-        probe = new CombatProbe(this, actor, game, start, budget / 6);
+        probe = new CombatProbe(this, actor, game, start, limit);
         try {
             return probe.findFinish(attacks);
         } finally {
@@ -282,20 +302,20 @@ final class MCTSExecutor {
             }
         }
         if (moves.size() > 1 && decision == NextAction.PRIORITY) {
+            boolean checkFollowUp = initial.getStack().isEmpty() && actor.equals(initial.getActivePlayerId())
+                    && initial.getTurnStepType().isBefore(mage.constants.PhaseStep.DECLARE_ATTACKERS)
+                    && initial.getOpponents(actor, true).size() == 1;
             // Check for an existing finish before paying for another action.
             // This line assumes priority passes. Recompute it at declaration
             // so an intervening response can change the actual attackers.
-            if (initial.getStack().isEmpty() && actor.equals(initial.getActivePlayerId())
-                    && initial.getTurnStepType().isBefore(mage.constants.PhaseStep.DECLARE_ATTACKERS)
-                    && initial.getOpponents(actor, true).size() == 1
-                    && initial.getBattlefield().getAllActivePermanents(actor).stream()
+            if (checkFollowUp && initial.getBattlefield().getAllActivePermanents(actor).stream()
                     .filter(p -> p.isCreature(initial) && !p.isTapped())
                     .mapToInt(p -> Math.max(0, p.getPower().getValue())).sum()
                     >= initial.getPlayer(initial.getOpponents(actor, true).iterator().next()).getLife()) {
                 review = new MaterialReview(this, initial, actor, start, budget / 6);
                 Game combatState;
                 try {
-                    combatState = review.toAttackers();
+                    combatState = review.toAttackers(null);
                 } finally {
                     review = null;
                 }
@@ -310,6 +330,32 @@ final class MCTSExecutor {
                 }
             }
             reviewPriority(initial, moves, start, budget / 3);
+            if (checkFollowUp) {
+                // Replay a material improvement through the same declaration
+                // window. Never substitute a rollout's cooperative reply.
+                for (MCTSNodeNextAction move : moves) {
+                    if (move.isPass() || !finishingCandidates.contains(move.key)) {
+                        continue;
+                    }
+                    review = new MaterialReview(this, initial, actor, start, budget / 2);
+                    Game state;
+                    try {
+                        state = review.toAttackers((PriorityNextAction) move);
+                    } finally {
+                        review = null;
+                    }
+                    if (state == null) {
+                        continue;
+                    }
+                    MCTSNodeNextAction attack = findFinish(state, SelectAttackersNextAction.choices(
+                            (MCTSPlayer) state.getPlayer(actor), state), budget);
+                    if (attack != null) {
+                        remember((PriorityNextAction) move, attack.key);
+                        note(initial, move, "winning continuation in combat review");
+                        return move;
+                    }
+                }
+            }
         }
         if (moves.size() <= 1) {
             return moves.isEmpty() ? null : moves.get(0);
@@ -317,7 +363,20 @@ final class MCTSExecutor {
         CombatProbe combat = null;
         if (decision != NextAction.PRIORITY && live.getOpponents(actor, true).size() == 1) {
             if (decision == NextAction.SELECT_ATTACKERS) {
-                MCTSNodeNextAction lethal = findFinish(initial, moves);
+                // A continuation may have taken longer to verify than the normal
+                // declaration screen allows. Recheck it against the live replies.
+                MCTSNodeNextAction lethal = null;
+                if (plannedAttack != null) {
+                    for (MCTSNodeNextAction move : moves) {
+                        if (plannedAttack.equals(move.key)) {
+                            lethal = findFinish(initial, java.util.Collections.singletonList(move), budget * 2 / 3);
+                            break;
+                        }
+                    }
+                }
+                if (lethal == null) {
+                    lethal = findFinish(initial, moves);
+                }
                 if (lethal != null) {
                     note(initial, lethal, "winning line in combat simulations");
                     return lethal;
@@ -529,7 +588,8 @@ final class MCTSExecutor {
             }
             AdaptiveSearch.Evidence e = adaptive.stats(move);
             boolean developing = productive.contains(move.key) && !riskyDevelopment.contains(move.key);
-            if (e.count == 0 || e.mean < 0 || e.mean == 0 && !developing) {
+            boolean freeGain = lowRisk.contains(move.key) && adaptive.reference().isPass() && !costly(move);
+            if (e.count == 0 || e.mean < 0 || e.mean == 0 && !developing && !freeGain) {
                 continue;
             }
             if (uncertain.contains(move.key) && (!e.convincing() || e.mean < 0.04)) {
@@ -543,7 +603,7 @@ final class MCTSExecutor {
                     && ((PriorityNextAction) move).usesRivalPermanent(actor, game);
             boolean land = move instanceof PriorityNextAction
                     && ((PriorityNextAction) move).ability() instanceof mage.abilities.PlayLandAbility;
-            boolean verified = !risky && lowRisk.contains(move.key) && e.mean > 0;
+            boolean verified = !risky && lowRisk.contains(move.key) && (e.mean > 0 || freeGain);
             if (!verified && (risky || !land) && (e.count < (risky ? 3 : 2) || adaptive.needsConfirmation(move))) {
                 note(game, move, "too few paired samples");
                 continue;
@@ -557,7 +617,7 @@ final class MCTSExecutor {
                 note(game, move, "insufficient paired evidence");
                 continue;
             }
-            double score = e.lead(demonstrated || verified, developing && !risky);
+            double score = e.lead(demonstrated || verified, (developing || freeGain) && !risky);
             if (score > lead) {
                 lead = score;
                 best = move;
@@ -705,6 +765,10 @@ final class MCTSExecutor {
             // Check cost-free material and high X before the review clock expires.
             moves.sort(java.util.Comparator.comparingInt(m -> VariablePlays.order((PriorityNextAction) m)));
             SearchOrder.distinctFirst(moves, move -> ((PriorityNextAction) move).ability().getOriginalId());
+            // Compare existing options before exploring new deployments. A
+            // crowded position can consume the review budget on the first few.
+            moves.sort(java.util.Comparator.comparingInt(move ->
+                    move.isPass() || initial.getPermanent(((PriorityNextAction) move).ability().getSourceId()) == null ? 1 : 0));
             moves.removeIf(move -> review.hold((PriorityNextAction) move));
             review.removeDominated(moves);
         } finally {

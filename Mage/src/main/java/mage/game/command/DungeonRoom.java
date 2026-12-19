@@ -20,7 +20,9 @@ import java.util.UUID;
 /**
  * @author TheElk801
  */
-public class DungeonRoom {
+public class DungeonRoom implements java.io.Serializable {
+
+    private static final long serialVersionUID = 1L;
 
     private final UUID id;
     private final String name;

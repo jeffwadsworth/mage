@@ -169,8 +169,19 @@ public class ComputerPlayer extends PlayerImpl {
             return false;
         }
         Set<Card> lands = hand.getCards(new FilterLandCard(), game);
-        return lands.size() < 2
-                || lands.size() > hand.size() - 2;
+        return openingDeficit(lands.size(), hand.size()) > 0;
+    }
+
+    private static int openingDeficit(int sources, int size) {
+        return Math.max(0, 2 - sources) + Math.max(0, 2 - (size - sources));
+    }
+
+    // Reuse the keep criteria after every opening-hand reduction. Preserve the
+    // ordinary choice order among equally viable remaining hands.
+    private void preserveOpeningHand(Game game, List<MageItem> candidates) {
+        Set<Card> sources = hand.getCards(new FilterLandCard(), game);
+        candidates.sort(Comparator.comparingInt(item ->
+                openingDeficit(sources.size() - (sources.contains(item) ? 1 : 0), hand.size() - 1)));
     }
 
     @Override
@@ -223,6 +234,11 @@ public class ComputerPlayer extends PlayerImpl {
                     && Objects.equals(source.getSourceId(), exchangeSource) ? exchanged : null;
             strategy.prioritize(game, this, target, outcome, possibleTargetsSelector.getGoodTargets(), intendedCard(), paid);
             strategy.prioritize(game, this, target, outcome, possibleTargetsSelector.getBadTargets(), intendedCard(), paid);
+        }
+        if (source == null && outcome == Outcome.Discard && target.getZone() == Zone.HAND
+                && game.getTurnStepType() == null) {
+            preserveOpeningHand(game, possibleTargetsSelector.getGoodTargets());
+            preserveOpeningHand(game, possibleTargetsSelector.getBadTargets());
         }
         final Consumer<MageItem> addChoice = target.isNotTarget() ?
             (MageItem item) -> { target.add(item.getId(), game); } :

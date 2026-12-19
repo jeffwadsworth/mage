@@ -11,6 +11,8 @@ import mage.view.CardView;
 import mage.constants.RangeOfInfluence;
 import mage.game.Game;
 import mage.game.GameStates;
+import mage.game.command.Dungeon;
+import mage.game.command.DungeonRoom;
 import mage.game.TwoPlayerDuel;
 import mage.game.mulligan.MulliganType;
 import org.junit.jupiter.api.Test;
@@ -30,6 +32,30 @@ import static org.assertj.core.api.Assertions.assertThat;
  * @author JayDi85
  */
 public class GameControllerSaveGameTest {
+
+    @Test
+    void replayPreservesLinkedRooms(@TempDir Path directory) {
+        Game game = new TwoPlayerDuel(MultiplayerAttackOption.LEFT, RangeOfInfluence.ALL,
+                MulliganType.GAME_DEFAULT.getMulligan(0), 60, 20, 7);
+        DungeonRoom start = new DungeonRoom("Entry");
+        DungeonRoom exit = new DungeonRoom("Exit");
+        start.addNextRoom(exit);
+        Dungeon dungeon = new Dungeon("Route");
+        UUID id = UUID.randomUUID();
+        dungeon.setControllerId(id);
+        dungeon.addRoom(start);
+        dungeon.addRoom(exit);
+        game.getState().getCommand().add(dungeon);
+        dungeon.moveToNextRoom(id, game);
+        game.setSaveGame(true);
+        game.saveState(false);
+        Path path = directory.resolve("rooms.game");
+        assertThat(GameController.saveGame(game, path)).isTrue();
+        Game loaded = GameReplay.loadGame(path);
+        DungeonRoom room = loaded.getPlayerDungeon(id).getCurrentRoom();
+        assertThat(room.getId()).isEqualTo(start.getId());
+        assertThat(room.hasNextRoom()).isTrue();
+    }
 
     @Test
     void replayUsesTargetOnRecordedSpellWhenSourceIsBackInDeck() {

@@ -48,6 +48,13 @@ public final class GameStateEvaluator2 {
             }
         }
 
+        return evaluatePosition(game, player, opponent, useCombatPermanentScore);
+    }
+
+    /** Score two known seats without running the engine's game-ending checks. */
+    public static PlayerEvaluateScore evaluatePosition(Game game, Player player, Player opponent,
+                                                        boolean useCombatPermanentScore) {
+        UUID playerId = player.getId();
         int playerLifeScore = 0;
         int opponentLifeScore = 0;
         if (player.getLife() <= 0) { // we don't want a tie

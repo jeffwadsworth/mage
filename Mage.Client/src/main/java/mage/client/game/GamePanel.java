@@ -116,6 +116,7 @@ public final class GamePanel extends javax.swing.JPanel {
     private ReplayAnalysisPanel replayAnalysis;
     private final JPanel aiControls = new JPanel(new FlowLayout(FlowLayout.LEFT, 5, 2));
     private AiInspector inspector;
+    private DuelDashboard duelDashboard;
     private final PickNumberDialog pickNumber;
     private final PickMultiNumberDialog pickMultiNumber;
     private JLayeredPane jLayeredPane;
@@ -1144,10 +1145,27 @@ public final class GamePanel extends javax.swing.JPanel {
             });
             tabs.addTab("Chat & log", splitChatAndLogs);
             tabs.addTab("AI", inspector);
-            splitBattlefieldAndChats.setRightComponent(tabs);
+            if (playerId == null && game.getAiSeats().size() == 2) {
+                duelDashboard = new DuelDashboard(action -> SessionHandler.sendPlayerAction(action, gameId, null));
+                JPanel sidebar = new JPanel(new BorderLayout());
+                sidebar.add(duelDashboard, BorderLayout.NORTH);
+                sidebar.add(tabs, BorderLayout.CENTER);
+                splitBattlefieldAndChats.setRightComponent(sidebar);
+            } else {
+                splitBattlefieldAndChats.setRightComponent(tabs);
+            }
             aiControls.setVisible(true);
         }
         inspector.updateSeats(game.getAiSeats());
+        if (duelDashboard != null && game.getDuel() != null) {
+            if (!duelDashboard.isVisible()) {
+                int width = splitBattlefieldAndChats.getWidth();
+                if (width > 0 && width - splitBattlefieldAndChats.getDividerLocation() < 320) {
+                    splitBattlefieldAndChats.setDividerLocation(Math.max(width / 2, width - 340));
+                }
+            }
+            duelDashboard.display(game.getDuel(), game.getTurn(), game.isDuelHost());
+        }
     }
 
     public synchronized void updateGame(int messageId, GameView game) {

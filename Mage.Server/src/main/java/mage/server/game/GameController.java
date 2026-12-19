@@ -82,6 +82,8 @@ public class GameController implements GameCallback {
     private final UUID chatId;
     private final UUID tableId;
     private final UUID choosingPlayerId;
+    private final DuelPlayback duel;
+    private volatile GameView pausedWatcherView;
     private Future<?> gameFuture;
     private boolean useResponseIdleTimeout = true; // control currently active player (if no response for 600 seconds then concede him)
     private final GameOptions gameOptions;
@@ -101,6 +103,7 @@ public class GameController implements GameCallback {
         this.chatId = managerFactory.chatManager().createGameChatSession(game);
         this.userRequestingRollback = null;
         this.game = game;
+        this.duel = DuelPlayback.forGame(game);
         this.game.setSaveGame(game.isSaveGame() || managerFactory.configSettings().isSaveGameActivated());
         this.tableId = tableId;
         this.choosingPlayerId = choosingPlayerId;
@@ -110,6 +113,9 @@ public class GameController implements GameCallback {
     }
 
     public void cleanUp() {
+        if (duel != null) {
+            duel.close();
+        }
         stopResponseIdleTimeout();
         for (PriorityTimer priorityTimer : timers.values()) {
             priorityTimer.cancel();
@@ -129,7 +135,11 @@ public class GameController implements GameCallback {
                         UUID playerId;
                         switch (event.getEventType()) {
                             case UPDATE:
-                                updateGame();
+                                if (duel != null && ThreadUtils.isRunGameThread() && !watchers.isEmpty()) {
+                                    duel.update(game, timers.values(), this::updateGame);
+                                } else {
+                                    updateGame();
+                                }
                                 break;
                             case INFO:
                                 managerFactory.chatManager().broadcast(chatId, "", event.getMessage(), MessageColor.BLACK, true, event.getGame(), MessageType.GAME, null);
@@ -502,10 +512,14 @@ public class GameController implements GameCallback {
         }
         managerFactory.userManager().getUser(userId).ifPresent(user -> {
             GameSessionWatcher gameWatcher = new GameSessionWatcher(managerFactory.userManager(), userId, game, false);
-            gameWatcher.startWithGameView(this.defaultGameViews.get(WATCHER_SESSION_FAKE_PLAYER_ID));
+            if (duel != null) {
+                gameWatcher.watchDuel(duel, managerFactory.tableManager().isTableOwner(tableId, userId));
+            }
             final Lock w = gameWatchersLock.writeLock();
             w.lock();
             try {
+                GameView paused = pausedWatcherView;
+                gameWatcher.startWithGameView(paused != null ? paused : defaultGameViews.get(WATCHER_SESSION_FAKE_PLAYER_ID));
                 watchers.put(userId, gameWatcher);
             } finally {
                 w.unlock();
@@ -522,6 +536,9 @@ public class GameController implements GameCallback {
         w.lock();
         try {
             watchers.remove(userId);
+            if (duel != null) {
+                duel.release(userId);
+            }
         } finally {
             w.unlock();
         }
@@ -557,6 +574,14 @@ public class GameController implements GameCallback {
         // * user change commands can be executed by network thread??? (example: change skip settings)
         //SystemUtil.ensureRunInGameThread();
         switch (playerAction) {
+            case PAUSE_AI_DUEL:
+            case RESUME_AI_DUEL:
+            case STEP_AI_DUEL:
+                if (duel != null) {
+                    duel.command(userId, playerAction, managerFactory.tableManager().isTableOwner(tableId, userId),
+                            watchers::containsKey);
+                }
+                return;
             case UNDO:
                 game.undo(getPlayerId(userId));
                 break;
@@ -861,6 +886,17 @@ public class GameController implements GameCallback {
 
     private synchronized void updateGame() {
         updatePriorityTimers();
+        if (duel != null && ThreadUtils.isRunGameThread()) {
+            // A spectator can join while the worker is waiting. Reuse a neutral
+            // snapshot, never another watcher's permissions or host controls.
+            if (duel.view() != null && duel.view().paused) {
+                GameView paused = GameSessionWatcher.generateDefaultGameViewForWatcher(game);
+                paused.setDuel(duel.view(), false);
+                pausedWatcherView = paused;
+            } else {
+                pausedWatcherView = null;
+            }
+        }
         for (final GameSessionPlayer gameSession : getGameSessions()) {
             gameSession.update();
         }

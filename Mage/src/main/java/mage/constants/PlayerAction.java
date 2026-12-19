@@ -8,6 +8,9 @@ package mage.constants;
  */
 public enum PlayerAction {
 
+    PAUSE_AI_DUEL,
+    RESUME_AI_DUEL,
+    STEP_AI_DUEL,
     PASS_PRIORITY_UNTIL_MY_NEXT_TURN,
     PASS_PRIORITY_UNTIL_TURN_END_STEP,
     PASS_PRIORITY_UNTIL_NEXT_MAIN_PHASE,

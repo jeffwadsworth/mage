@@ -27,6 +27,14 @@ public class GameSessionWatcher {
     private final UserManager userManager;
     protected final UUID userId;
     protected final Game game;
+    private DuelPlayback duel;
+    private boolean duelHost;
+
+    void watchDuel(DuelPlayback duel, boolean host) {
+        this.duel = duel;
+        this.duelHost = host;
+    }
+
     protected boolean killed = false;
     protected final boolean isPlayer;
 
@@ -157,6 +165,9 @@ public class GameSessionWatcher {
         // short processing for the watcher
         GameView gameView = new GameView(game.getState(), game, null, userId);
         processWatchedHands(game, userId, gameView);
+        if (duel != null) {
+            gameView.setDuel(duel.view(), duelHost);
+        }
 
         if (GameView.ENABLE_GAME_VIEW_CACHE) {
             this.lastGameView = gameView;

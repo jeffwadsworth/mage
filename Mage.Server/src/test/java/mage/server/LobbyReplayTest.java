@@ -1,6 +1,17 @@
 package mage.server;
 
+import mage.cards.Card;
+import mage.cards.CardSetInfo;
 import mage.cards.decks.Deck;
+import mage.cards.s.Shock;
+import mage.cards.basiclands.Forest;
+import mage.constants.MultiplayerAttackOption;
+import mage.constants.Rarity;
+import mage.game.Game;
+import mage.game.GameStates;
+import mage.game.TwoPlayerDuel;
+import mage.game.mulligan.MulliganType;
+import mage.view.GameView;
 import mage.constants.RangeOfInfluence;
 import mage.game.GameInfo;
 import mage.game.Table;
@@ -26,6 +37,55 @@ class LobbyReplayTest {
             Arrays.asList(PlayerType.COMPUTER_MAD, PlayerType.COMPUTER_MONTE_CARLO),
             null, match, Collections.emptySet(), false);
 
+    private final Game game = new TwoPlayerDuel(MultiplayerAttackOption.LEFT, RangeOfInfluence.ALL,
+            MulliganType.GAME_DEFAULT.getMulligan(0), 60, 20, 7);
+
+    @Test
+    void practiceShowsOnlyBotZonesAndLatestDecisionWithoutSavingHistory() {
+        HumanPlayer human = new HumanPlayer("Solo", RangeOfInfluence.ALL, 3);
+        ComputerPlayer7 bot = new ComputerPlayer7("Bot", RangeOfInfluence.ALL, 3);
+        match.addPlayer(human, new Deck());
+        match.addPlayer(bot, new Deck());
+        game.addPlayer(human, new Deck());
+        game.addPlayer(bot, new Deck());
+        UUID id = bot.getId();
+        Card first = new Shock(id, new CardSetInfo("Shock", "M19", "156", Rarity.COMMON));
+        Card second = new Forest(id, new CardSetInfo("Forest", "M19", "277", Rarity.LAND));
+        Card hand = first.copy();
+        hand.assignNewId();
+        game.loadCards(new java.util.HashSet<>(Arrays.asList(first, second, hand)), id);
+        bot.getHand().add(hand);
+        bot.getLibrary().putOnTop(second, game);
+        bot.getLibrary().putOnTop(first, game);
+        options.setRated(false);
+        TableController.configureInspection(table, match, game);
+        assertThat(GameStates.analyzing(game)).isTrue();
+        game.getGameStates().record(game, id, "MAD", "Priority", "first");
+        game.getGameStates().record(game, id, "MAD", "Priority", "second");
+        assertThat(game.getGameStates().getSize()).isZero();
+        assertThat(game.getGameStates().getDecisions()).isEmpty();
+        assertThat(new GameView(game.getState(), game, null, UUID.randomUUID()).getAiSeats()).isEmpty();
+        GameView view = new GameView(game.getState(), game, human.getId(), null);
+        assertThat(view.getAiSeats()).hasSize(1);
+        GameView.AiSeat seat = view.getAiSeats().get(0);
+        assertThat(seat.hand).containsExactly("Shock");
+        assertThat(seat.library).containsExactly("Shock", "Forest");
+        assertThat(seat.thinking.details).isEqualTo("second");
+    }
+
+    @Test
+    void ratedAndMultipleHumanGamesDoNotExposeBots() {
+        match.addPlayer(new HumanPlayer("A", RangeOfInfluence.ALL, 3), new Deck());
+        match.addPlayer(new ComputerPlayer7("B", RangeOfInfluence.ALL, 3), new Deck());
+        options.setRated(true);
+        TableController.configureInspection(table, match, game);
+        assertThat(GameStates.analyzing(game)).isFalse();
+        options.setRated(false);
+        match.addPlayer(new HumanPlayer("C", RangeOfInfluence.ALL, 3), new Deck());
+        TableController.configureInspection(table, match, game);
+        assertThat(GameStates.analyzing(game)).isFalse();
+    }
+
     @Test
     void onlyPublicBotTablesOptIn() {
         options.setSpectatorsAllowed(true);
@@ -33,6 +93,8 @@ class LobbyReplayTest {
         match.addPlayer(new ComputerPlayer7("A", RangeOfInfluence.ALL, 3), new Deck());
         match.addPlayer(new ComputerPlayerMCTS("B", RangeOfInfluence.ALL, 3), new Deck());
         assertThat(TableController.recordBotMatch(table, match)).isTrue();
+        TableController.configureInspection(table, match, game);
+        assertThat(game.getGameStates().canInspect(null)).isTrue();
         options.setSpectatorsAllowed(false);
         assertThat(TableController.recordBotMatch(table, match)).isFalse();
         options.setSpectatorsAllowed(true);

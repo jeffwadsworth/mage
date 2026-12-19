@@ -40,6 +40,29 @@ public class GameView implements Serializable {
 
     // Only the replay initialization message carries the decision index.
     private List<mage.game.GameStates.Decision> replayDecisions;
+
+    public static final class AiSeat implements Serializable {
+        private static final long serialVersionUID = 1L;
+        public final UUID id;
+        public final String name;
+        public final List<String> hand = new ArrayList<>();
+        public final List<String> library = new ArrayList<>();
+        public final mage.game.GameStates.Decision thinking;
+
+        private AiSeat(Player player, Game game) {
+            id = player.getId();
+            name = player.getName();
+            player.getHand().getCards(game).forEach(card -> hand.add(card.getName()));
+            player.getLibrary().getCards(game).forEach(card -> library.add(card.getName()));
+            thinking = game.getGameStates().latestDecision(id);
+        }
+    }
+
+    private List<AiSeat> aiSeats;
+
+    public List<AiSeat> getAiSeats() {
+        return aiSeats == null ? Collections.emptyList() : aiSeats;
+    }
     private int replayFrame;
     private int replaySize;
 
@@ -114,6 +137,13 @@ public class GameView implements Serializable {
         this.bufferTime = game.getBufferTime();
 
         for (Player player : state.getPlayers().values()) {
+            if (!player.isHuman() && !game.isSimulation() && game.getGameStates() != null
+                    && game.getGameStates().canInspect(createdForPlayerId)) {
+                if (aiSeats == null) {
+                    aiSeats = new ArrayList<>();
+                }
+                aiSeats.add(new AiSeat(player, game));
+            }
             PlayerView playerView = new PlayerView(player, state, game, createdForPlayerId, watcherUserId);
             players.add(playerView);
             if (player.getId().equals(createdForPlayerId)) {

@@ -6,10 +6,13 @@ import mage.constants.RangeOfInfluence;
 import mage.game.Game;
 import mage.game.GameStates;
 import mage.game.TwoPlayerDuel;
+import mage.game.TwoPlayerMatch;
+import mage.game.match.MatchOptions;
 import mage.game.mulligan.MulliganType;
 import mage.player.ai.ComputerPlayer7;
 import mage.player.ai.ComputerPlayerMCTS;
 import mage.players.Player;
+import mage.view.GameView;
 import org.junit.Test;
 
 import javax.swing.*;
@@ -58,6 +61,47 @@ public class ReplayAnalysisTest {
             assertEquals(1, choices.getModel().getSize());
             choices.setSelectedIndex(0);
             assertEquals(Arrays.asList(-2, 2), offsets);
+        });
+    }
+
+    @Test
+    public void liveButtonsFollowSelectedBotAcrossUpdates() throws Exception {
+        Game game = new TwoPlayerDuel(MultiplayerAttackOption.LEFT, RangeOfInfluence.ALL,
+                MulliganType.GAME_DEFAULT.getMulligan(0), 60, 20, 7);
+        Player mad = new ComputerPlayer7("A", RangeOfInfluence.ALL, 3);
+        Player mc = new ComputerPlayerMCTS("B", RangeOfInfluence.ALL, 3);
+        game.addPlayer(mad, new Deck());
+        game.addPlayer(mc, new Deck());
+        TwoPlayerMatch match = new TwoPlayerMatch(new MatchOptions("Bots", "Two Player Duel", false));
+        match.addPlayer(mad, new Deck());
+        match.addPlayer(mc, new Deck());
+        GameStates states = game.getGameStates();
+        states.enableLiveAnalysis(null);
+        states.record(game, mad.getId(), "MAD", "Attack", "1. Selected   42 pts");
+        GameView first = new GameView(game.getState(), game, null, UUID.randomUUID());
+        states.record(game, mc.getId(), "Monte Carlo", "Block", "120 simulations");
+        GameView second = new GameView(game.getState(), game, null, UUID.randomUUID());
+        SwingUtilities.invokeAndWait(() -> {
+            JPanel controls = new JPanel();
+            List<String> opened = new ArrayList<>();
+            AiInspector panel = new AiInspector(controls, opened::add);
+            panel.updateSeats(first.getAiSeats());
+            JComboBox<?> seats = find(controls, JComboBox.class);
+            seats.setSelectedItem("A");
+            JTextArea report = find(panel, JTextArea.class);
+            for (Component control : controls.getComponents()) {
+                if (control instanceof JButton) {
+                    JButton button = (JButton) control;
+                    button.doClick(0);
+                    assertTrue(report.getText().contains(button.getText()));
+                }
+            }
+            assertEquals(Arrays.asList("Hand", "Library", "Thinking"), opened);
+            assertTrue(report.getText().contains("42 pts"));
+            seats.setSelectedItem("B");
+            assertFalse(report.getText().contains("42 pts"));
+            panel.updateSeats(second.getAiSeats());
+            assertTrue(report.getText().contains("120 simulations"));
         });
     }
 

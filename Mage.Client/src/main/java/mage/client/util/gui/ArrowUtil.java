@@ -93,24 +93,47 @@ public final class ArrowUtil {
             return;
         }
 
-        Point me = new Point(data.getLocationOnScreen());
+        drawTargets(data.getGameId(), targets, data.getLocationOnScreen(), parentPoint,
+                ArrowBuilder.Type.TARGET, java.util.Collections.emptyMap());
+    }
+
+    public static void drawTargets(UUID gameId, java.util.List<UUID> targets, Point source,
+                                   Point parentPoint, ArrowBuilder.Type type, java.util.Map<UUID, MageCard> stack) {
+        Point me = new Point(source);
         me.translate(-parentPoint.x, -parentPoint.y);
         for (UUID uuid : targets) {
 
-            PlayAreaPanel p = MageFrame.getGamePlayers(data.getGameId()).get(uuid);
+            MageCard targetCard = stack.get(uuid);
+            if (targetCard != null) {
+                Point point = targetCard.getCardLocationOnScreen().getCardPoint();
+                ArrowBuilder.getBuilder().addArrow(gameId, me.x + 35, me.y,
+                        point.x - parentPoint.x + 35, point.y - parentPoint.y + 20, Color.red, type);
+                continue;
+            }
+            PlayAreaPanel p = MageFrame.getGamePlayers(gameId).get(uuid);
+            if (p != null && type == ArrowBuilder.Type.REPLAY_TARGET) {
+                PlayerPanelExt player = p.getPlayerPanel();
+                if (player.isShowing()) {
+                    Point point = player.getLocationOnScreen();
+                    ArrowBuilder.getBuilder().addArrow(gameId, me.x + 35, me.y,
+                            point.x - parentPoint.x + player.getWidth() / 2,
+                            point.y - parentPoint.y + player.getHeight() / 2, Color.red, type);
+                }
+                continue;
+            }
             if (p != null) {
                 Point target = p.getLocationOnScreen();
                 target.translate(-parentPoint.x, -parentPoint.y);
-                ArrowBuilder.getBuilder().addArrow(data.getGameId(), (int) me.getX() + 35, (int) me.getY(), (int) target.getX() + 40, (int) target.getY() - 40, Color.red, ArrowBuilder.Type.TARGET);
+                ArrowBuilder.getBuilder().addArrow(gameId, (int) me.getX() + 35, (int) me.getY(), (int) target.getX() + 40, (int) target.getY() - 40, Color.red, type);
                 continue;
             }
 
-            for (PlayAreaPanel panel : MageFrame.getGamePlayers(data.getGameId()).values()) {
+            for (PlayAreaPanel panel : MageFrame.getGamePlayers(gameId).values()) {
                 MageCard permanent = panel.getBattlefieldPanel().getPermanentPanels().get(uuid);
                 if (permanent != null) {
                     Point target = permanent.getCardLocationOnScreen().getCardPoint();
                     target.translate(-parentPoint.x, -parentPoint.y);
-                    ArrowBuilder.getBuilder().addArrow(data.getGameId(), (int) me.getX() + 35, (int) me.getY(), (int) target.getX() + 40, (int) target.getY() + 10, Color.red, ArrowBuilder.Type.TARGET);
+                    ArrowBuilder.getBuilder().addArrow(gameId, (int) me.getX() + 35, (int) me.getY(), (int) target.getX() + 40, (int) target.getY() + 10, Color.red, type);
                     continue;
                 }
 
@@ -118,12 +141,12 @@ public final class ArrowUtil {
                 if (view != null) {
                     CardsView graveyard = view.getGraveyard();
                     if (graveyard.containsKey(uuid)) {
-                        p = MageFrame.getGamePlayers(data.getGameId()).get(view.getPlayerId());
+                        p = MageFrame.getGamePlayers(gameId).get(view.getPlayerId());
                         if (p != null) {
                             Point target = p.getLocationOnScreen();
                             target.translate(-parentPoint.x, -parentPoint.y);
                             int yOffset = p.isSmallMode() ? (PlayAreaPanel.PANEL_HEIGHT - PlayAreaPanel.PANEL_HEIGHT_SMALL) : 0;
-                            ArrowBuilder.getBuilder().addArrow(data.getGameId(), (int) me.getX() + 35, (int) me.getY(), (int) target.getX() + 15, (int) target.getY() + 145 - yOffset, Color.red, ArrowBuilder.Type.TARGET);
+                            ArrowBuilder.getBuilder().addArrow(gameId, (int) me.getX() + 35, (int) me.getY(), (int) target.getX() + 15, (int) target.getY() + 145 - yOffset, Color.red, type);
                         }
                     }
                 }

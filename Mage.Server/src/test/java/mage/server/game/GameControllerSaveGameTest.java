@@ -32,6 +32,20 @@ import static org.assertj.core.api.Assertions.assertThat;
 public class GameControllerSaveGameTest {
 
     @Test
+    void replayUsesTargetOnRecordedSpellWhenSourceIsBackInDeck() {
+        Game game = new TwoPlayerDuel(MultiplayerAttackOption.LEFT, RangeOfInfluence.ALL,
+                MulliganType.GAME_DEFAULT.getMulligan(0), 60, 20, 7);
+        UUID owner = UUID.randomUUID();
+        Card card = new Shock(owner, new CardSetInfo("Shock", "M19", "156", Rarity.COMMON));
+        game.loadCards(java.util.Collections.singleton(card), owner);
+        Spell recorded = new Spell(card, card.getSpellAbility().copy(), owner, Zone.HAND, game);
+        UUID target = UUID.randomUUID();
+        recorded.getSpellAbility().getTargets().get(0).addTarget(target, recorded.getSpellAbility(), game, true);
+        assertThat(recorded.getSpellAbility().getCharacteristics(game)).isNotInstanceOf(Spell.class);
+        assertThat(new CardView(recorded, game, false).getTargets()).containsExactly(target);
+    }
+
+    @Test
     void replayDisplaysSpellMissingFromFinishedGame() {
         Game game = new TwoPlayerDuel(MultiplayerAttackOption.LEFT, RangeOfInfluence.ALL,
                 MulliganType.GAME_DEFAULT.getMulligan(0), 60, 20, 7);

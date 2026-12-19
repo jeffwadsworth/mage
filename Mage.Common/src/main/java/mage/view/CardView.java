@@ -585,10 +585,11 @@ public class CardView extends SimpleCardView {
             }
         }
 
-        // shared info - targets
-        if (card instanceof Spell) {
+        // A replay resolves characteristics against the finished game, where
+        // the source can be an ordinary card. Targets belong to the frame.
+        if (sourceCard instanceof Spell) {
             this.mageObjectType = MageObjectType.SPELL;
-            Spell spell = (Spell) card;
+            Spell spell = (Spell) sourceCard;
             for (SpellAbility spellAbility : spell.getSpellAbilities()) {
                 for (UUID modeId : spellAbility.getModes().getSelectedModes()) {
                     Mode mode = spellAbility.getModes().get(modeId);

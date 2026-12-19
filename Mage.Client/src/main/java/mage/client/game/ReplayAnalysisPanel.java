@@ -108,6 +108,12 @@ final class ReplayAnalysisPanel extends JPanel {
 
     private static String summary(Decision d) {
         String first = d.details.split("\\n", 2)[0];
+        for (String row : d.details.split("\n")) {
+            if (row.matches("[1-5]\\. Selected   .*")) {
+                first = row.substring(3);
+                break;
+            }
+        }
         if (first.startsWith("Selected   ")) {
             String[] parts = first.split("   ");
             return parts[parts.length - 1];

@@ -45,9 +45,29 @@ public class GameStates implements Serializable {
         capture = true;
     }
 
+    // Set once from the original seats, never from a shrinking list of survivors.
+    private transient java.util.Map<java.util.UUID, Decision> live;
+    private transient java.util.UUID soloPlayer;
+
+    public void enableLiveAnalysis(java.util.UUID soloPlayer) {
+        this.soloPlayer = soloPlayer;
+        live = new java.util.HashMap<>();
+    }
+
+    public boolean canInspect(java.util.UUID viewer) {
+        return live != null && (soloPlayer == null || soloPlayer.equals(viewer));
+    }
+
+    public Decision latestDecision(java.util.UUID player) {
+        return live == null ? null : live.get(player);
+    }
+
     public static boolean analyzing(Game game) {
-        return !game.isSimulation() && game.isSaveGame() && game.getGameStates() != null
-                && game.getGameStates().capture;
+        if (game.isSimulation() || game.getGameStates() == null) {
+            return false;
+        }
+        GameStates history = game.getGameStates();
+        return history.live != null || (game.isSaveGame() && history.capture);
     }
 
     public List<Decision> getDecisions() {
@@ -61,6 +81,12 @@ public class GameStates implements Serializable {
         // Capture the board BEFORE the proposed action. Normal replay
         // snapshots alone miss passes and several decisions in combat.
         Decision decision = new Decision(game, states.size(), player, engine, action, details);
+        if (live != null) {
+            live.put(player, decision);
+        }
+        if (!capture || !game.isSaveGame()) {
+            return;
+        }
         save(game.getState());
         if (decisions == null) {
             decisions = new ArrayList<>();
@@ -120,5 +146,8 @@ public class GameStates implements Serializable {
     public void clear() {
         states.clear();
         decisions = null;
+        if (live != null) {
+            live.clear();
+        }
     }
 }

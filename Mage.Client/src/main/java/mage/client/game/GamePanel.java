@@ -25,6 +25,7 @@ import mage.client.util.Event;
 import mage.client.util.*;
 import mage.client.util.audio.AudioManager;
 import mage.client.util.gui.ArrowBuilder;
+import mage.client.util.gui.ArrowUtil;
 import mage.client.util.gui.MageDialogState;
 import mage.constants.*;
 import mage.game.events.PlayerQueryEvent;
@@ -113,6 +114,8 @@ public final class GamePanel extends javax.swing.JPanel {
     private ReplayTask replayTask;
     private ReplaySequence sequence;
     private ReplayAnalysisPanel replayAnalysis;
+    private final JPanel aiControls = new JPanel(new FlowLayout(FlowLayout.LEFT, 5, 2));
+    private AiInspector inspector;
     private final PickNumberDialog pickNumber;
     private final PickMultiNumberDialog pickMultiNumber;
     private JLayeredPane jLayeredPane;
@@ -277,7 +280,12 @@ public final class GamePanel extends javax.swing.JPanel {
         pnlReplay.add(btnNextPlay);
         pnlReplay.add(btnSkipForward);
         pnlReplay.add(btnStopReplay);
-        pnlCommandsRoot.add(pnlReplay, BorderLayout.NORTH);
+        JPanel controls = new JPanel(new BorderLayout());
+        controls.setOpaque(false);
+        controls.add(pnlReplay, BorderLayout.NORTH);
+        aiControls.setVisible(false);
+        controls.add(aiControls, BorderLayout.SOUTH);
+        pnlCommandsRoot.add(controls, BorderLayout.NORTH);
         pnlCommandsSkipAndStack.add(stackObjects, BorderLayout.CENTER);
         // ... split: feedback + hand <|> skip + stack
         splitHandAndStack.setLeftComponent(pnlCommandsFeedbackAndHand);
@@ -1122,11 +1130,32 @@ public final class GamePanel extends javax.swing.JPanel {
         this.pnlBattlefield.add(bottomPanel, panelC);
     }
 
+    private void updateInspector(GameView game) {
+        if (pnlReplay.isVisible() || game.getAiSeats().isEmpty()) {
+            return;
+        }
+        if (inspector == null) {
+            JTabbedPane tabs = new JTabbedPane();
+            inspector = new AiInspector(aiControls, label -> {
+                tabs.setTitleAt(1, "AI " + label);
+                tabs.setSelectedIndex(1);
+                int width = splitBattlefieldAndChats.getWidth();
+                splitBattlefieldAndChats.setDividerLocation(Math.max(width / 2, width - 370));
+            });
+            tabs.addTab("Chat & log", splitChatAndLogs);
+            tabs.addTab("AI", inspector);
+            splitBattlefieldAndChats.setRightComponent(tabs);
+            aiControls.setVisible(true);
+        }
+        inspector.updateSeats(game.getAiSeats());
+    }
+
     public synchronized void updateGame(int messageId, GameView game) {
         updateGame(messageId, game, false, null, null);
     }
 
     public synchronized void updateGame(int messageId, GameView game, boolean showPlayable, Map<String, Serializable> options, Set<UUID> targets) {
+        updateInspector(game);
         if (replayAnalysis != null && game.getReplaySize() > 0) {
             replayAnalysis.display(game.getReplayFrame());
         }
@@ -1561,6 +1590,27 @@ public final class GamePanel extends javax.swing.JPanel {
 
     private void displayStack(GameView game, BigCard bigCard, FeedbackPanel feedbackPanel, UUID gameId) {
         this.stackObjects.loadCards(game.getStack(), bigCard, gameId, true);
+        if (pnlReplay.isVisible()) {
+            // Cards finishes positioning and scrolling the stack on the EDT.
+            SwingUtilities.invokeLater(() -> {
+                if (!pnlReplay.isVisible() || lastGameData.game != game) {
+                    return;
+                }
+                ArrowBuilder.getBuilder().removeArrowsByType(gameId, ArrowBuilder.Type.REPLAY_TARGET);
+                if (!stackObjects.isShowing() || !ArrowBuilder.getBuilder().getArrowsManagerPanel().isShowing()) {
+                    return;
+                }
+                Point origin = ArrowBuilder.getBuilder().getArrowsManagerPanel().getLocationOnScreen();
+                Map<UUID, MageCard> stack = stackObjects.getMageCardsForUpdate();
+                game.getStack().values().forEach(card -> {
+                    MageCard source = stack.get(card.getId());
+                    if (source != null && card.getTargets() != null && !card.getTargets().isEmpty()) {
+                        ArrowUtil.drawTargets(gameId, card.getTargets(), source.getCardLocationOnScreen().getCardPoint(),
+                                origin, ArrowBuilder.Type.REPLAY_TARGET, stack);
+                    }
+                });
+            });
+        }
     }
 
     private void updateActivePhase(PhaseStep currentStep) {

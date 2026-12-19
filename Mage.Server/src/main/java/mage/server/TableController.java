@@ -697,6 +697,19 @@ public class TableController {
         return match.getOptions().isSpectatorsAllowed();
     }
 
+    static void configureInspection(Table table, Match match, Game game) {
+        if (recordBotMatch(table, match)) {
+            game.getGameStates().enableLiveAnalysis(null);
+        } else if (!table.isTournamentSubTable() && !match.getOptions().isRated()
+                && match.getPlayers().size() > 1) {
+            List<Player> humans = match.getPlayers().stream().map(MatchPlayer::getPlayer)
+                    .filter(Player::isHuman).collect(java.util.stream.Collectors.toList());
+            if (humans.size() == 1) {
+                game.getGameStates().enableLiveAnalysis(humans.get(0).getId());
+            }
+        }
+    }
+
     private void startGame(UUID choosingPlayerId) throws GameException {
         try {
             match.startGame();
@@ -708,6 +721,7 @@ public class TableController {
             gameOptions.perPlayerEmblemCards = match.getOptions().getPerPlayerEmblemCards();
             gameOptions.globalEmblemCards = match.getOptions().getGlobalEmblemCards();
             match.getGame().setGameOptions(gameOptions);
+            configureInspection(table, match, match.getGame());
             if (recordBotMatch(table, match)) {
                 match.getGame().setSaveGame(true);
                 match.getGame().getGameStates().enableAnalysis();

@@ -22,6 +22,8 @@ import java.util.concurrent.*;
 
 /** Shared search and execution for MAD. */
 public class ComputerPlayer6 extends MadPlayer {
+    // Preserve existing serialized replays when adding analysis helpers.
+    private static final long serialVersionUID = 1330156215897342326L;
     private static final Logger logger = Logger.getLogger(ComputerPlayer6.class);
     private static final ExecutorService workers = Executors.newFixedThreadPool(
             COMPUTER_MAX_THREADS_FOR_SIMULATIONS, new XmageThreadFactory(ThreadUtils.THREAD_PREFIX_AI_SIMULATION_MAD));
@@ -147,7 +149,7 @@ public class ComputerPlayer6 extends MadPlayer {
             if (game instanceof AiAnalysis) {
                 ((AiAnalysis) game).evaluated(rows);
             } else {
-                String details = "Selected   " + String.join("\n\nAlternative   ", rows);
+                String details = rankedOptions(best, rows);
                 if (best.line != null) {
                     details += "\n\nProjected continuation\n" + best.line;
                 }
@@ -156,6 +158,23 @@ public class ComputerPlayer6 extends MadPlayer {
             }
         }
         return best;
+    }
+
+    static String rankedOptions(MadTurnSearch.Result best, List<String> rows) {
+        List<MadTurnSearch.Result> moves = new ArrayList<>();
+        moves.add(best);
+        moves.addAll(best.alternatives);
+        List<Integer> order = new ArrayList<>();
+        for (int i = 0; i < moves.size(); i++) {
+            order.add(i);
+        }
+        order.sort(Comparator.comparingInt((Integer i) -> moves.get(i).value).reversed());
+        StringJoiner result = new StringJoiner("\n\n");
+        for (int i = 0; i < Math.min(5, order.size()); i++) {
+            int index = order.get(i);
+            result.add((i + 1) + ". " + (index == 0 ? "Selected   " : "") + rows.get(index));
+        }
+        return result.toString();
     }
 
     private String describe(Game game, MadTurnSearch.Result move, Boolean attack) {

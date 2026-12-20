@@ -299,7 +299,14 @@ final class CombatProbe {
         }
         lost = attack instanceof SelectAttackersNextAction
                 && ((SelectAttackersNextAction) attack).lostAttacker(game);
-        return search.evaluate(game);
+        double value = search.evaluate(game);
+        if (attack instanceof SelectAttackersNextAction && actor.equals(search.actorId())
+                && value > 0 && value < 1 && !game.checkIfGameIsOver()) {
+            // Charge for giving up the last available defense only after
+            // seeing which threats and blockers survive these assignments.
+            value = Math.max(0.001, value - MCTSExecutor.lostCoverage(initial, game, actor));
+        }
+        return value;
     }
 
     static boolean validBlocks(Game game, Player player) {

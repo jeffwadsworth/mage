@@ -21,6 +21,16 @@ final class ResolutionChoices {
     private final List<List<String>> branches;
     private final List<String> path;
     private int index;
+    private boolean observe;
+    private boolean decline;
+    boolean offered;
+
+    static ResolutionChoices opponent(boolean decline) {
+        ResolutionChoices result = new ResolutionChoices(null, 0, null, null);
+        result.observe = true;
+        result.decline = decline;
+        return result;
+    }
 
     ResolutionChoices(UUID source, int turn, List<String> path, List<List<String>> branches) {
         this.source = source;
@@ -75,6 +85,10 @@ final class ResolutionChoices {
     }
 
     Boolean binary(Ability ability, Game game, String message, String second, String yes, String no) {
+        if (observe) {
+            offered = true;
+            return decline ? Boolean.FALSE : null;
+        }
         if (ability == null) {
             return null;
         }

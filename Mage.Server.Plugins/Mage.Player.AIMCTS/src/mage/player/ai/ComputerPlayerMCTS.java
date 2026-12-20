@@ -57,7 +57,8 @@ public class ComputerPlayerMCTS extends ComputerPlayer {
     @Override
     public mage.abilities.Mode chooseMode(mage.abilities.Modes modes, Ability ability, Game game) {
         mage.abilities.Mode mode = resolution == null ? null : resolution.mode(modes, ability, game);
-        return mode == null ? super.chooseMode(modes, ability, game) : mode;
+        return mode == null ? super.chooseMode(modes, ability, game,
+                trial -> new MCTSExecutor(getId(), skill).evaluate(trial)) : mode;
     }
 
     @Override

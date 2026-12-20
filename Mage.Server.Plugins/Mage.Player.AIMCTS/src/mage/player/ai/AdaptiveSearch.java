@@ -51,6 +51,10 @@ final class AdaptiveSearch {
             return mean - (demonstrated ? 0 : margin() * 0.5);
         }
 
+        boolean inSelectionTie() {
+            return count >= 3 && mean >= -Math.min(0.005, margin()) && mean <= margin();
+        }
+
         boolean supportsSpending() {
             return count >= 2 && mean > margin();
         }

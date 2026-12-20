@@ -10,6 +10,28 @@ import static org.junit.Assert.*;
 
 public class AdaptiveSearchTest {
     @Test
+    public void selectionTieMustBeSmallAndWithinPairedError() {
+        AdaptiveSearch.Evidence e = new AdaptiveSearch.Evidence();
+        e.add(-0.0025);
+        assertFalse(e.inSelectionTie());
+        for (int i = 1; i < 34; i++) {
+            e.add(-0.0025);
+        }
+        assertTrue(e.inSelectionTie());
+        for (int i = 0; i < 100; i++) {
+            e.add(-0.0025);
+        }
+        assertFalse(e.inSelectionTie());
+        AdaptiveSearch.Evidence smallGain = new AdaptiveSearch.Evidence();
+        smallGain.add(0.01);
+        smallGain.add(0.01);
+        smallGain.add(0.01);
+        assertTrue(smallGain.inSelectionTie());
+        e.add(-0.75);
+        assertFalse(e.inSelectionTie());
+    }
+
+    @Test
     public void requireRepeatedConsistentGains() {
         AdaptiveSearch.Evidence e = new AdaptiveSearch.Evidence();
         e.add(0.3);

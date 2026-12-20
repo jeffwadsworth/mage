@@ -87,6 +87,18 @@ final class MCTSExecutor {
     private ManaDevelopment development;
     private final java.util.Set<String> productive = new java.util.HashSet<>();
     private final java.util.Set<String> riskyDevelopment = new java.util.HashSet<>();
+    private final java.util.Set<String> reviewed = new java.util.HashSet<>();
+
+    void checked(PriorityNextAction move) {
+        reviewed.add(move.key);
+    }
+
+    private final java.util.Set<String> selections = new java.util.HashSet<>();
+
+    void selection(PriorityNextAction move) {
+        selections.add(move.key);
+    }
+
     private final java.util.Set<String> uncertain = new java.util.HashSet<>();
 
     void requireEvidence(PriorityNextAction move) {
@@ -198,6 +210,10 @@ final class MCTSExecutor {
         budget = plan == null ? TimeUnit.MILLISECONDS.toNanos(300L + 200L * skill) : nanos;
     }
 
+    UUID actorId() {
+        return actor;
+    }
+
     private boolean expired() {
         return Thread.currentThread().isInterrupted() || System.nanoTime() - start >= budget;
     }
@@ -214,6 +230,9 @@ final class MCTSExecutor {
         String status = "error";
         try {
             selected = run(live, decision);
+            if (selected instanceof PriorityNextAction && !selected.isPass()) {
+                selected = validateCommitment(live, (PriorityNextAction) selected);
+            }
             if (selected != null && continuations.containsKey(selected.key)) {
                 ((PriorityNextAction) selected).plannedAttack = continuations.get(selected.key);
             }
@@ -227,6 +246,33 @@ final class MCTSExecutor {
                         + (confirmations > 0 ? " verificationRuns=" + confirmations : "")
                         + (adaptive == null ? "" : adaptive.summary()), adaptive);
             }
+        }
+    }
+
+    // A wide search may have consumed the review budget before reaching
+    // the selected action. Check only this finalist on a fresh sample.
+    private MCTSNodeNextAction validateCommitment(Game live, PriorityNextAction move) {
+        boolean early = live.getTurnStepType() == mage.constants.PhaseStep.UPKEEP
+                && actor.equals(live.getActivePlayerId()) && live.getStack().isEmpty();
+        boolean risk = !reviewed.contains(move.key) && (move.spendsResources()
+                || AiAnalysis.targets(move.ability()).stream().map(live::getPermanent)
+                .anyMatch(p -> p != null && actor.equals(p.getControllerId())));
+        if (!early && !risk) {
+            return move;
+        }
+        Game initial = sample(live);
+        review = new MaterialReview(this, initial, actor, System.nanoTime(), TimeUnit.MILLISECONDS.toNanos(100));
+        try {
+            if (risk && review.hold(move)) {
+                return new PriorityNextAction(actor, new mage.abilities.common.PassAbility());
+            }
+            if (early && review.canWait(move)) {
+                note(live, move, "retain the same option after drawing");
+                return new PriorityNextAction(actor, new mage.abilities.common.PassAbility());
+            }
+            return move;
+        } finally {
+            review = null;
         }
     }
 
@@ -303,7 +349,9 @@ final class MCTSExecutor {
             }
         }
         if (moves.size() > 1 && decision == NextAction.PRIORITY) {
-            boolean checkFollowUp = initial.getStack().isEmpty() && actor.equals(initial.getActivePlayerId())
+            // Passing may also finish a pending resolution. Play it out
+            // before spending anything to establish an already winning line.
+            boolean checkFollowUp = actor.equals(initial.getActivePlayerId())
                     && initial.getTurnStepType().isBefore(mage.constants.PhaseStep.DECLARE_ATTACKERS)
                     && initial.getOpponents(actor, true).size() == 1;
             // Check for an existing finish before paying for another action.
@@ -594,6 +642,14 @@ final class MCTSExecutor {
             AdaptiveSearch.Evidence e = adaptive.stats(move);
             boolean developing = productive.contains(move.key) && !riskyDevelopment.contains(move.key);
             boolean freeGain = lowRisk.contains(move.key) && adaptive.reference().isPass() && !costly(move);
+            if (selections.contains(move.key) && adaptive.reference().isPass() && !costly(move)
+                    && !exposure.containsKey(move.key) && !survival.containsKey(move.key)
+                    && e.inSelectionTie() && lead == 0) {
+                // Any supported gain still beats this tie-break.
+                best = move;
+                note(game, move, "verified selection within paired uncertainty");
+                continue;
+            }
             if (e.count == 0 || e.mean < 0 || e.mean == 0 && !developing && !freeGain) {
                 continue;
             }

@@ -9,6 +9,7 @@ import java.util.UUID;
 /** Evidence collected while the engine settles one candidate on a private copy. */
 final class ResolutionAudit {
     final UUID source;
+    UUID selected;
     boolean missingChoice;
     boolean failedContinuation;
 

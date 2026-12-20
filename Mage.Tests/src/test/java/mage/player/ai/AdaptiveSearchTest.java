@@ -22,6 +22,13 @@ public class AdaptiveSearchTest {
             e.add(-0.0025);
         }
         assertFalse(e.inSelectionTie());
+        AdaptiveSearch.Evidence uncertain = new AdaptiveSearch.Evidence();
+        uncertain.add(0.02);
+        uncertain.add(-0.05);
+        uncertain.add(-0.015);
+        assertTrue(uncertain.inSelectionTie());
+        uncertain.add(-0.4);
+        assertFalse(uncertain.inSelectionTie());
         AdaptiveSearch.Evidence smallGain = new AdaptiveSearch.Evidence();
         smallGain.add(0.01);
         smallGain.add(0.01);

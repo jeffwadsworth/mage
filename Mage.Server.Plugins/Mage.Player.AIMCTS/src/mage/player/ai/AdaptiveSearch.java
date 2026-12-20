@@ -8,6 +8,7 @@ import java.util.Map;
 /** Compare root moves in rounds against one common reference (pass or the tactical leader). */
 final class AdaptiveSearch {
     static final class Evidence {
+        private static final double BASE_NOISE = 0.025;
         int count;
         double mean;
         private double sumSquares;
@@ -38,7 +39,7 @@ final class AdaptiveSearch {
 
         // A conservative decision margin, not a calibrated probability of winning.
         double margin() {
-            double floor = count >= 3 && consistent && scale > 0 ? 0.025 * scale : 0.025;
+            double floor = count >= 3 && consistent && scale > 0 ? BASE_NOISE * scale : BASE_NOISE;
             return Math.max(floor / Math.sqrt(Math.max(1, count)), error());
         }
 
@@ -52,7 +53,9 @@ final class AdaptiveSearch {
         }
 
         boolean inSelectionTie() {
-            return count >= 3 && mean >= -Math.min(0.005, margin()) && mean <= margin();
+            // Use the measured paired error, capped at the search's ordinary
+            // noise scale so a very noisy loss never counts as a close call.
+            return count >= 3 && mean >= -Math.min(BASE_NOISE, margin()) && mean <= margin();
         }
 
         boolean supportsSpending() {

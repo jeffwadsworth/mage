@@ -51,6 +51,7 @@ public class ComputerPlayer extends PlayerImpl {
     // Installed only on a disposable branch. Do not inherit observations when
     // copying a player into an independent continuation.
     private transient ResolutionAudit audit;
+    private transient Map<UUID, Integer> firstModalTurn;
 
     final ResolutionAudit resolutionAudit() {
         return audit;
@@ -1130,7 +1131,13 @@ public class ComputerPlayer extends PlayerImpl {
             for (Player player : sample.getPlayers().values()) {
                 StrategicPlan.sampleHidden(getId(), player, sample);
             }
-            double stop = modeValue(source, null, sample, evaluate);
+            if (firstModalTurn == null) {
+                firstModalTurn = new HashMap<>();
+            }
+            Integer first = firstModalTurn.putIfAbsent(source.getOriginalId(), game.getTurnNum());
+            boolean recurring = first != null && first < game.getTurnNum() && modes.getMinModes() == 1
+                    && !modes.isMayChooseNone() && !modes.isLimitUsageByOnce() && modes.size() <= 8;
+            double stop = modeValue(source, null, sample, evaluate, recurring);
             if (!Double.isNaN(stop)) {
                 int remaining = 8;
                 for (Mode next : modes.getAvailableModes(source, game)) {
@@ -1138,7 +1145,7 @@ public class ComputerPlayer extends PlayerImpl {
                             && modes.getSelectedModes().contains(next.getId())) {
                         continue;
                     }
-                    double value = modeValue(source, next, sample, evaluate);
+                    double value = modeValue(source, next, sample, evaluate, recurring);
                     if (value > stop || value == stop && value > 0) {
                         return next;
                     }
@@ -1159,7 +1166,7 @@ public class ComputerPlayer extends PlayerImpl {
     }
 
     private double modeValue(Ability source, Mode extra, Game sample,
-                             java.util.function.ToDoubleFunction<Game> evaluate) {
+                             java.util.function.ToDoubleFunction<Game> evaluate, boolean recurring) {
         Game trial = sample.createSimulationForAI();
         Ability copy = source.copy();
         if (extra != null) {
@@ -1174,7 +1181,23 @@ public class ComputerPlayer extends PlayerImpl {
         if (me.hasLost() || me.hasWon()) {
             return me.hasWon() ? 1 : 0;
         }
+        // For a recurring mandatory choice, prefer a branch that can
+        // survive at least one minimum selection if it repeats unchanged.
+        if (recurring && trial.getPermanent(source.getSourceId()) != null && !canRepeat(source, trial)) {
+            return Double.MIN_VALUE;
+        }
         return evaluate == null ? 0.5 : evaluate.applyAsDouble(trial);
+    }
+
+    private boolean canRepeat(Ability source, Game trial) {
+        Ability repeat = source.copy();
+        repeat.getModes().clearSelectedModes();
+        for (Mode mode : repeat.getModes().getAvailableModes(repeat, trial)) {
+            if (!mode.getTargets().isEmpty() || modeValue(repeat, mode, trial, null, false) != 0) {
+                return true;
+            }
+        }
+        return false;
     }
 
     @Override

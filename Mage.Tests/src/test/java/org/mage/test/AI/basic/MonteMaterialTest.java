@@ -6,6 +6,125 @@ import org.junit.Test;
 import org.mage.test.serverside.base.CardTestPlayerBaseWithMonteCarloAIHelps;
 
 public class MonteMaterialTest extends CardTestPlayerBaseWithMonteCarloAIHelps {
+    @Test
+    public void stopBeforeOptionalModeWouldLose() {
+        setLife(playerA, 6);
+        addCard(Zone.BATTLEFIELD, playerA, "Black Market Connections");
+        mainPhase();
+        org.junit.Assert.assertTrue(playerA.getLife() > 0);
+        assertPermanentCount(playerA, "Treasure Token", 1);
+    }
+
+    @Test
+    public void avoidMarginalExtraPaymentWithFullHand() {
+        setLife(playerA, 4);
+        addCard(Zone.HAND, playerA, "Swamp", 8);
+        addCard(Zone.BATTLEFIELD, playerA, "Black Market Connections");
+        mainPhase();
+        assertLife(playerA, 3);
+    }
+
+    @Test
+    public void keepAdditionalModesWhenSafe() {
+        addCard(Zone.BATTLEFIELD, playerA, "Black Market Connections");
+        mainPhase();
+        assertLife(playerA, 14);
+        assertPermanentCount(playerA, "Shapeshifter Token", 1);
+    }
+
+    @Test
+    public void compareRevealedOptionsWithoutCastingCostDiscount() {
+        addCard(Zone.BATTLEFIELD, playerA, "Swamp", 5);
+        addCard(Zone.HAND, playerA, "Treacherous Urge");
+        addCard(Zone.HAND, playerB, "Deathmask Nezumi");
+        addCard(Zone.HAND, playerB, "Rune-Scarred Demon");
+        castSpell(1, PhaseStep.PRECOMBAT_MAIN, playerA, "Treacherous Urge", playerB);
+        mainPhase();
+        assertPermanentCount(playerA, "Rune-Scarred Demon", 1);
+        assertHandCount(playerB, "Deathmask Nezumi", 1);
+    }
+
+    @Test
+    public void preserveWinningBoardWithRedundantAttackers() {
+        setLife(playerB, 3);
+        addCard(Zone.BATTLEFIELD, playerA, "Grizzly Bears", 5);
+        addCard(Zone.BATTLEFIELD, playerA, "Black Market Connections");
+        addCard(Zone.BATTLEFIELD, playerA, "Swamp", 2);
+        addCard(Zone.HAND, playerA, "Infernal Grasp");
+        addCard(Zone.BATTLEFIELD, playerB, "Wall of Wood");
+        mainPhase();
+        assertPermanentCount(playerA, "Grizzly Bears", 5);
+        assertLife(playerA, 14);
+    }
+
+    @Test
+    public void keepBodyInsteadOfTradingForUnverifiedProgress() {
+        addCard(Zone.BATTLEFIELD, playerA, "Lord of the Forsaken");
+        addCard(Zone.BATTLEFIELD, playerA, "Grizzly Bears");
+        addCard(Zone.BATTLEFIELD, playerA, "Swamp");
+        aiPlayStep(1, PhaseStep.POSTCOMBAT_MAIN, playerA);
+        setStopAt(1, PhaseStep.END_TURN);
+        execute();
+        assertPermanentCount(playerA, "Grizzly Bears", 1);
+    }
+
+    @Test
+    public void doNotRelyOnOpponentAcceptingOptionalLoss() {
+        addCard(Zone.BATTLEFIELD, playerA, "Lord of the Forsaken");
+        addCard(Zone.BATTLEFIELD, playerA, "Grizzly Bears");
+        addCard(Zone.BATTLEFIELD, playerA, "Swamp");
+        addCard(Zone.BATTLEFIELD, playerB, "Toshiro Umezawa");
+        addCard(Zone.BATTLEFIELD, playerB, "Swamp", 4);
+        addCard(Zone.GRAVEYARD, playerB, "Crushing Disappointment");
+        setLife(playerB, 2);
+        aiPlayStep(1, PhaseStep.POSTCOMBAT_MAIN, playerA);
+        setStopAt(1, PhaseStep.END_TURN);
+        execute();
+        assertPermanentCount(playerA, "Grizzly Bears", 1);
+        assertLife(playerB, 2);
+    }
+
+    @Test
+    public void doNotSpendReturnedBodyAgainForNoGain() {
+        addCard(Zone.BATTLEFIELD, playerA, "Lord of the Forsaken");
+        addCard(Zone.BATTLEFIELD, playerA, "Infernal Vessel");
+        addCard(Zone.BATTLEFIELD, playerA, "Swamp", 3);
+        addCard(Zone.HAND, playerA, "Innocent Blood");
+        addCard(Zone.BATTLEFIELD, playerB, "Grizzly Bears");
+        setChoice(playerA, "Infernal Vessel");
+        castSpell(1, PhaseStep.PRECOMBAT_MAIN, playerA, "Innocent Blood");
+        aiPlayStep(1, PhaseStep.POSTCOMBAT_MAIN, playerA);
+        setStopAt(1, PhaseStep.END_TURN);
+        execute();
+        assertPermanentCount(playerA, "Infernal Vessel", 1);
+        assertCounterCount(playerA, "Infernal Vessel", mage.counters.CounterType.P1P1, 2);
+    }
+
+    @Test
+    public void useOtherwiseIdleResourcesForSelection() {
+        addCard(Zone.BATTLEFIELD, playerA, "Swamp", 6);
+        addCard(Zone.HAND, playerA, "Increasing Ambition");
+        addCard(Zone.LIBRARY, playerA, "Grizzly Bears");
+        addCard(Zone.LIBRARY, playerA, "Rune-Scarred Demon");
+        aiPlayStep(1, PhaseStep.POSTCOMBAT_MAIN, playerA);
+        setStopAt(1, PhaseStep.END_TURN);
+        execute();
+        assertGraveyardCount(playerA, "Increasing Ambition", 1);
+    }
+
+    @Test
+    public void preserveOptionsBeforeDraw() {
+        addCard(Zone.BATTLEFIELD, playerB, "Swamp", 6);
+        addCard(Zone.HAND, playerB, "Haunting Voyage");
+        addCard(Zone.BATTLEFIELD, playerA, "Grizzly Bears", 3);
+        setLife(playerB, 8);
+        playerB.setAIPlayer(true);
+        setStopAt(2, PhaseStep.DRAW);
+        execute();
+        assertHandCount(playerB, "Haunting Voyage", 1);
+        assertTappedCount("Swamp", false, 6);
+    }
+
     private void mainPhase() {
         aiPlayStep(1, PhaseStep.PRECOMBAT_MAIN, playerA);
         setStopAt(1, PhaseStep.BEGIN_COMBAT);

@@ -7,6 +7,17 @@ import org.mage.test.serverside.base.CardTestPlayerBaseWithAIHelps;
 
 public class MadTurnSearchTest extends CardTestPlayerBaseWithAIHelps {
     @Test
+    public void preserveSafeChoiceOnRepeatedTrigger() {
+        setLife(playerA, 13);
+        addCard(Zone.BATTLEFIELD, playerA, "Black Market Connections");
+        setStopAt(3, PhaseStep.BEGIN_COMBAT);
+        execute();
+        // Six on the first resolution leaves seven. Taking all three
+        // again would leave no surviving minimum choice on the next turn.
+        assertLife(playerA, 4);
+    }
+
+    @Test
     public void avoidUnverifiedSetupInMainPhaseFallback() {
         addCard(Zone.BATTLEFIELD, playerA, "Island");
         addCard(Zone.BATTLEFIELD, playerA, "Mountain");

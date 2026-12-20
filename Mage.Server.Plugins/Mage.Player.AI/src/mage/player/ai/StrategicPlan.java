@@ -212,8 +212,11 @@ public final class StrategicPlan implements Serializable {
 
         int threat(Card card) {
             int cost = card.getManaValue();
-            int value = 4 * Math.min(cost, 8) + (cost <= sources + 1 ? 16 : 0);
-            return value + synergy(card);
+            return directValue(card) + (cost <= sources + 1 ? 16 : 0);
+        }
+
+        int directValue(Card card) {
+            return 4 * Math.min(card.getManaValue(), 8) + synergy(card);
         }
 
         int release(Card card) {
@@ -262,6 +265,16 @@ public final class StrategicPlan implements Serializable {
     }
 
     /** Preserve the engine's legal and desirable/undesirable partitions. */
+    static void rankRevealed(Game game, Player player, List<MageItem> items) {
+        if (items.size() < 2 || items.stream().anyMatch(i -> !(i instanceof Card)
+                || !game.getOpponents(player.getId(), true).contains(((Card) i).getOwnerId())
+                || game.getState().getRevealed().getCard(i.getId(), game) == null)) {
+            return;
+        }
+        Options options = new Options(game, player);
+        items.sort(Comparator.comparingInt(i -> -options.directValue((Card) i)));
+    }
+
     public void prioritize(Game game, Player player, Target target, Outcome outcome, List<MageItem> items, UUID intended, String exchanged) {
         if (resources && items.size() > 1 && target.getMaxNumberOfTargets() == 1
                 && (target.getZone() == Zone.HAND || target.getZone() == Zone.GRAVEYARD)

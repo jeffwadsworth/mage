@@ -51,6 +51,7 @@ public class ComputerPlayer extends PlayerImpl {
     // Installed only on a disposable branch. Do not inherit observations when
     // copying a player into an independent continuation.
     private transient ResolutionAudit audit;
+    private transient Map<UUID, Integer> firstModalTurn;
 
     final ResolutionAudit resolutionAudit() {
         return audit;
@@ -270,6 +271,13 @@ public class ComputerPlayer extends PlayerImpl {
             strategy.prioritize(game, this, target, outcome, possibleTargetsSelector.getGoodTargets(), intendedCard(), paid);
             strategy.prioritize(game, this, target, outcome, possibleTargetsSelector.getBadTargets(), intendedCard(), paid);
         }
+        if (source != null && outcome.isGood() && fromCards != null
+                && target.getMaxNumberOfTargets() == 1 && target.getZone() == Zone.HAND) {
+            // The offered cards can be acquired directly. Their owner's ability
+            // to pay for them should not discount a revealed option.
+            StrategicPlan.rankRevealed(game, this, possibleTargetsSelector.getGoodTargets());
+            StrategicPlan.rankRevealed(game, this, possibleTargetsSelector.getBadTargets());
+        }
         if (source == null && outcome == Outcome.Discard && target.getZone() == Zone.HAND
                 && game.getTurnStepType() == null) {
             preserveOpeningHand(game, possibleTargetsSelector.getGoodTargets());
@@ -281,6 +289,10 @@ public class ComputerPlayer extends PlayerImpl {
 
         final Consumer<MageItem> targetAdder = item -> {
             addChoice.accept(item);
+            if (audit != null && source != null && audit.source.equals(source.getSourceId())
+                    && target.contains(item.getId()) && possibleTargetsSelector.getGoodTargets().size() > 1) {
+                audit.selected = item.getId();
+            }
             if (strategy != null && item instanceof Card && target.contains(item.getId())
                     && playerId.equals(((Card) item).getOwnerId())) {
                 boolean search = target.getZone() == Zone.LIBRARY;
@@ -1085,6 +1097,11 @@ public class ComputerPlayer extends PlayerImpl {
 
     @Override
     public Mode chooseMode(Modes modes, Ability source, Game game) {
+        return chooseMode(modes, source, game, null);
+    }
+
+    protected final Mode chooseMode(Modes modes, Ability source, Game game,
+                                    java.util.function.ToDoubleFunction<Game> evaluate) {
         if (modes.getMode() != null && modes.getMaxModes(game, source) == modes.getSelectedModes().size()) {
             // normal use case with cast/activate on priority like simulated games
             logger.debug("AI, found already selected modes on " + game);
@@ -1104,12 +1121,83 @@ public class ComputerPlayer extends PlayerImpl {
                 .findFirst()
                 .orElse(null);
 
+        if (result != null && source instanceof TriggeredAbility && !game.isSimulation()
+                && getId().equals(source.getControllerId()) && modes.getSelectedModes().size() >= modes.getMinModes()
+                && modes.getSelectedModes().stream().allMatch(id -> modes.get(id).getTargets().isEmpty())
+                && result.getTargets().isEmpty()) {
+            // Compare stopping with extra modes on the same private sample.
+            // Only evaluate complete choices that require no further targets.
+            Game sample = game.createSimulationForAI();
+            for (Player player : sample.getPlayers().values()) {
+                StrategicPlan.sampleHidden(getId(), player, sample);
+            }
+            if (firstModalTurn == null) {
+                firstModalTurn = new HashMap<>();
+            }
+            Integer first = firstModalTurn.putIfAbsent(source.getOriginalId(), game.getTurnNum());
+            boolean recurring = first != null && first < game.getTurnNum() && modes.getMinModes() == 1
+                    && !modes.isMayChooseNone() && !modes.isLimitUsageByOnce() && modes.size() <= 8;
+            double stop = modeValue(source, null, sample, evaluate, recurring);
+            if (!Double.isNaN(stop)) {
+                int remaining = 8;
+                for (Mode next : modes.getAvailableModes(source, game)) {
+                    if (!next.getTargets().isEmpty() || !modes.isMayChooseSameModeMoreThanOnce()
+                            && modes.getSelectedModes().contains(next.getId())) {
+                        continue;
+                    }
+                    double value = modeValue(source, next, sample, evaluate, recurring);
+                    if (value > stop || value == stop && value > 0) {
+                        return next;
+                    }
+                    if (--remaining == 0) {
+                        break;
+                    }
+                }
+                return null;
+            }
+        }
+
         logger.debug("  - fallback picked: " + (result == null ? "null" : result.getId() + " [" + result.getEffects().getText(result) + "]"));
         logger.debug("  - canChoose per mode: " + modes.getAvailableModes(source, game).stream()
             .map(m -> m.getId() + "=" + m.getTargets().canChoose(source.getControllerId(), source, game))
             .collect(Collectors.joining(" | ")));
 
         return result;
+    }
+
+    private double modeValue(Ability source, Mode extra, Game sample,
+                             java.util.function.ToDoubleFunction<Game> evaluate, boolean recurring) {
+        Game trial = sample.createSimulationForAI();
+        Ability copy = source.copy();
+        if (extra != null) {
+            copy.getModes().addSelectedMode(extra.getId());
+        }
+        copy.resolve(trial);
+        trial.checkStateAndTriggered();
+        if (trial.getTotalErrorsCount() != sample.getTotalErrorsCount()) {
+            return Double.NaN;
+        }
+        Player me = trial.getPlayer(getId());
+        if (me.hasLost() || me.hasWon()) {
+            return me.hasWon() ? 1 : 0;
+        }
+        // For a recurring mandatory choice, prefer a branch that can
+        // survive at least one minimum selection if it repeats unchanged.
+        if (recurring && trial.getPermanent(source.getSourceId()) != null && !canRepeat(source, trial)) {
+            return Double.MIN_VALUE;
+        }
+        return evaluate == null ? 0.5 : evaluate.applyAsDouble(trial);
+    }
+
+    private boolean canRepeat(Ability source, Game trial) {
+        Ability repeat = source.copy();
+        repeat.getModes().clearSelectedModes();
+        for (Mode mode : repeat.getModes().getAvailableModes(repeat, trial)) {
+            if (!mode.getTargets().isEmpty() || modeValue(repeat, mode, trial, null, false) != 0) {
+                return true;
+            }
+        }
+        return false;
     }
 
     @Override

@@ -37,6 +37,9 @@ final class MaterialReview {
     private boolean moreReplies;
     private int steps;
     private boolean advanceToAttack;
+    private boolean waitForMain;
+    private ResolutionChoices opponentChoices;
+
     private Game passed;
     private boolean checkedPass;
     private boolean throughDamage;
@@ -103,6 +106,29 @@ final class MaterialReview {
                             && ((mage.abilities.costs.common.PayLoyaltyCost) cost).getAmount() >= 0);
     }
     private boolean checkedCombat;
+
+    // Delay a voluntary commitment only when passing reaches a later window
+    // with new information and the identical option is still legal there.
+    boolean canWait(PriorityNextAction move) {
+        if (!initial.getStack().isEmpty() || !actor.equals(initial.getActivePlayerId())
+                || initial.getTurnStepType() != PhaseStep.UPKEEP || move.isPass()) {
+            return false;
+        }
+        waitForMain = true;
+        try {
+            Game later = settle(null);
+            if (later == null || !settled || expired() || later.getTotalErrorsCount() != initial.getTotalErrorsCount()
+                    || later.getPlayer(actor).getHand().size() <= initial.getPlayer(actor).getHand().size()
+                    || later.getPlayer(actor).getLife() < initial.getPlayer(actor).getLife()
+                    || lostResource(initial, later)) {
+                return false;
+            }
+            return PriorityNextAction.choices((MCTSPlayer) later.getPlayer(actor), later).stream()
+                    .anyMatch(option -> option.key.equals(move.key));
+        } finally {
+            waitForMain = false;
+        }
+    }
 
     Game toAttackers(PriorityNextAction move) {
         advanceToAttack = true;
@@ -214,7 +240,7 @@ final class MaterialReview {
             }
         }
         boolean reviewSetup = root && ability instanceof SpellAbility && targets.isEmpty();
-        if (!verify && responding && !reviewSetup && !(temporary && grant) && !shield) {
+        if (!verify && responding && !friendly && !move.spendsResources() && !reviewSetup && !(temporary && grant) && !shield) {
             return null;
         }
         // Resolve the existing stack first on a sibling copy. An unrelated
@@ -264,7 +290,7 @@ final class MaterialReview {
                 && !ability.getManaCostsToPay().isEmpty();
         boolean canChangePosition = root && !responding && !spell && actor.equals(initial.getActivePlayerId())
                 && initial.getTurnStepType().isBefore(PhaseStep.DECLARE_ATTACKERS);
-        if (!canChangePosition && !paidActivation && !deployment && !verify && !free && !shield && !preview && !sacrifice && !friendly && !grant
+        if (!canChangePosition && !move.spendsResources() && !paidActivation && !deployment && !verify && !free && !shield && !preview && !sacrifice && !friendly && !grant
                 && (!spell || initial.getCard(ability.getSourceId()) == null
                 || initial.getCard(ability.getSourceId()).isPermanent(initial))) {
             return null;
@@ -287,7 +313,8 @@ final class MaterialReview {
             return "defensive resolution incomplete";
         }
         if (after.checkIfGameIsOver()) {
-            return verify && after.getPlayer(actor).hasLost() ? "losing resolution" : null;
+            return after.getPlayer(actor).hasLost() && !baseline.getPlayer(actor).hasLost()
+                    ? "losing resolution" : null;
         }
         if (!settled || after.getTotalErrorsCount() != initial.getTotalErrorsCount()) {
             if (impact.requiresProof()) {
@@ -296,6 +323,9 @@ final class MaterialReview {
             return null;
         }
 
+        if (root) {
+            search.checked(move);
+        }
         if (root && spell && !responding) {
             ResolutionAudit audit = ((ComputerPlayer) after.getPlayer(actor)).resolutionAudit();
             if (audit != null && audit.wasted(initial, after, actor)) {
@@ -460,12 +490,35 @@ final class MaterialReview {
             }
         }
         if (responding) {
+            // The stack may already remove the resource. Compare with the
+            // settled pass branch, not the board before the pending action.
+            if (!throughDamage && !baseline.checkIfGameIsOver()
+                    && lostResource(baseline, after) && advantage(after) <= advantage(baseline)) {
+                return "additional loss versus resolving the pending stack";
+            }
             return null;
         }
         boolean selfDamage = friendly && now != null && now.getDamage() > target.getDamage();
-        boolean lost = initial.getBattlefield().getAllActivePermanents(actor).stream()
-                .anyMatch(p -> after.getPermanent(p.getId()) == null);
+        boolean lost = lostResource(initial, after);
         double net = advantage(after) - advantage(initial);
+        // A resource can leave and return under the same identifier. A
+        // new incarnation with no improvement is not a free payment.
+        if (sacrifice && !lost && !throughDamage && !inCombat(initial) && net <= 0
+                && unchangedReplacement(initial, after, actor)) {
+            return "replacement without demonstrated gain";
+        }
+        if (root && !lost && !selfDamage && spell && !throughDamage && !advanceToAttack
+                && initial.getTurnStepType() == PhaseStep.POSTCOMBAT_MAIN && actor.equals(initial.getActivePlayerId())
+                && net >= 0 && after.getPlayer(actor).getLife() >= initial.getPlayer(actor).getLife()) {
+            Player before = initial.getPlayer(actor);
+            Player next = after.getPlayer(actor);
+            ResolutionAudit audit = ((ComputerPlayer) next).resolutionAudit();
+            if (audit != null && audit.selected != null && next.getHand().contains(audit.selected)
+                    && !before.getHand().contains(audit.selected) && before.getHand().contains(ability.getSourceId())
+                    && !next.getHand().contains(ability.getSourceId()) && next.getHand().size() >= before.getHand().size()) {
+                search.selection(move);
+            }
+        }
         if (root && settled && !responding && net > 0) {
             search.considerFinish(move, after);
         }
@@ -635,7 +688,7 @@ final class MaterialReview {
         boolean complete = false;
         for (int i = 0; i < branches.size() && i < 8 && !expired(); i++) {
             ResolutionChoices trial = new ResolutionChoices(source, initial.getTurnNum(), branches.get(i), branches);
-            Game result = settle(move.isPass() ? null : move, trial);
+            Game result = compareResponses(move, trial);
             if (result == null || (!settled && !result.checkIfGameIsOver())
                     || result.getTotalErrorsCount() != initial.getTotalErrorsCount()) {
                 continue;
@@ -656,6 +709,34 @@ final class MaterialReview {
             search.note(initial, move, "compared resolution choices");
         }
         return best;
+    }
+
+    // Do not pay an irreversible cost on the assumption that an opponent
+    // will accept an optional action. Keep the worse of two legal replies.
+    private Game compareResponses(PriorityNextAction move, ResolutionChoices trial) {
+        if (move.isPass() || !move.spendsResources()) {
+            return settle(move.isPass() ? null : move, trial);
+        }
+        try {
+            opponentChoices = ResolutionChoices.opponent(false);
+            Game normal = settle(move, trial);
+            if (normal == null || !opponentChoices.offered || expired()
+                    || !settled && !normal.checkIfGameIsOver()) {
+                return normal;
+            }
+            boolean complete = settled;
+            opponentChoices = ResolutionChoices.opponent(true);
+            Game declined = settle(move, trial.replay());
+            if (declined != null && (settled || declined.checkIfGameIsOver())
+                    && declined.getTotalErrorsCount() == initial.getTotalErrorsCount()
+                    && search.evaluate(declined) < search.evaluate(normal)) {
+                return declined;
+            }
+            settled = complete;
+            return normal;
+        } finally {
+            opponentChoices = null;
+        }
     }
 
     private Game settle(PriorityNextAction move) {
@@ -720,6 +801,11 @@ final class MaterialReview {
         steps = 0;
         if (trial != null) {
             ((MCTSPlayer) after.getPlayer(actor)).resolution = trial;
+            if (opponentChoices != null) {
+                for (UUID rival : after.getOpponents(actor, true)) {
+                    ((MCTSPlayer) after.getPlayer(rival)).resolution = opponentChoices;
+                }
+            }
         }
         if (move != null && !move.apply(after.getPlayer(actor), after, trial == null)) {
             return null;
@@ -759,6 +845,27 @@ final class MaterialReview {
             }
         }
         return false;
+    }
+
+    private static boolean unchangedReplacement(Game before, Game after, UUID actor) {
+        for (Permanent old : before.getBattlefield().getAllActivePermanents(actor)) {
+            UUID id = old.getId();
+            Permanent next = after.getPermanent(id);
+            if (next != null && before.getState().getZoneChangeCounter(id) != after.getState().getZoneChangeCounter(id)
+                    && old.getCounters(before).getTotalCount() == next.getCounters(after).getTotalCount()
+                    && old.getPower().getValue() == next.getPower().getValue()
+                    && old.getToughness().getValue() == next.getToughness().getValue()
+                    && old.getDamage() <= next.getDamage() && (!old.isTapped() || next.isTapped())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private boolean lostResource(Game before, Game after) {
+        return before.getBattlefield().getAllActivePermanents(actor).stream()
+                .anyMatch(p -> after.getPermanent(p.getId()) == null
+                        || !actor.equals(after.getPermanent(p.getId()).getControllerId()));
     }
 
     private boolean relevantCombatSource(ActivatedAbility ability) {
@@ -810,6 +917,11 @@ final class MaterialReview {
         }
         if ((waitingForExpiry && !payoffTriggered)
                 || (throughDamage && game.getTurnStepType().isBefore(PhaseStep.END_COMBAT))) {
+            player.pass(game);
+            return false;
+        }
+        if (waitForMain && (game.getTurnStepType() != PhaseStep.PRECOMBAT_MAIN
+                || !actor.equals(player.getId()))) {
             player.pass(game);
             return false;
         }

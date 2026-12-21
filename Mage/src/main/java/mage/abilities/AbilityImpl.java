@@ -917,8 +917,8 @@ public abstract class AbilityImpl implements Ability {
     @Override
     public void setSourceId(UUID sourceId) {
         if (this instanceof MageSingleton) {
-            // singleton abilities still need a non-null sourceId for ContinuousEffectsList.addEffect
-            // and ContinuousEffects.setControllerForEffect
+            // The first source is shared across games and may be absent after deserialization.
+            // It cannot identify the particular object using this ability.
             if (this.sourceId == null) {
                 this.sourceId = sourceId;
             }

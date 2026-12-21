@@ -107,6 +107,8 @@ final class MadTurnSearch {
     private boolean priorityPreview;
     private boolean previewContinuation;
     private boolean counterattack;
+    private boolean compareMain;
+    private boolean awaitingMain;
     private boolean combatFinished;
 
     void loadScores(Map<String, Integer> history) {
@@ -224,9 +226,16 @@ final class MadTurnSearch {
         }
         checkDefense = !Boolean.FALSE.equals(attack) && game.getPlayers().size() == 2
                 && perspective.equals(game.getActivePlayerId());
+        // Use the same horizon for all declarations, even when one removes
+        // the last source of a reply. Check legality only after the turn changes.
+        compareMain = checkDefense && Boolean.TRUE.equals(attack)
+                && game.getOpponents(perspective, true).stream().anyMatch(id ->
+                game.getBattlefield().getAllActivePermanents(id).stream().anyMatch(p ->
+                p.getAbilities(game).getActivatedAbilities(Zone.BATTLEFIELD).stream()
+                        .anyMatch(a -> !a.isManaAbility())));
         // Compare the full reply when behind, too. A survival-only window cannot
         // distinguish stabilizing from taking a large but nonlethal loss.
-        race = checkDefense && (attack == null || evaluate(game, perspective) < 0
+        race = checkDefense && (compareMain || attack == null || evaluate(game, perspective) < 0
                 || crowded(game) && game.getPlayers().values().stream().allMatch(p ->
                 game.getBattlefield().getAllActivePermanents(p.getId()).stream()
                         .filter(c -> c.isCreature(game) && c.getPower().getValue() > 0).limit(3).count() == 3));
@@ -423,6 +432,20 @@ final class MadTurnSearch {
             game.pause();
             return;
         }
+        if (awaitingMain && game.getTurnStepType() == PhaseStep.PRECOMBAT_MAIN
+                && actor.equals(game.getActivePlayerId()) && game.getStack().isEmpty()) {
+            // One voluntary action per line. The nested search still resolves
+            // costs, forced choices, triggers, and subsequent combat normally.
+            awaitingMain = false;
+            List<Ability> replies = options(game, actor);
+            replies.removeIf(a -> !(a instanceof PassAbility) && game.getPermanent(a.getSourceId()) == null);
+            if (replies.size() > 1) {
+                replies.sort(Comparator.comparingInt(a -> a instanceof PassAbility ? 0 : 1));
+                pending = new Decision(actor, false, replies.subList(0, Math.min(9, replies.size())));
+                game.pause();
+                return;
+            }
+        }
         if (depthLeft <= 0) {
             if (!counterattack) {
                 deeper = true;
@@ -494,12 +517,11 @@ final class MadTurnSearch {
         }
         UUID opponent = game.getOpponents(perspective, true).stream().findFirst().orElse(null);
         if (opponent == null || game.getState().isExtraTurn()
-                || game.getBattlefield().getAllActivePermanents(opponent).stream().noneMatch(p -> p.isCreature(game))) {
+                || !compareMain && game.getBattlefield().getAllActivePermanents(opponent).stream().noneMatch(p -> p.isCreature(game))) {
             return score;
         }
 
-        // Priority decisions and standoffs compare the opponent's whole reply.
-        // Other attack decisions only need the survival check.
+        // The reply starts on a private copy of this declaration's outcome.
         Game reply = copy(game);
         if (reply.getState().getTurnMods().useNextExtraTurn() != null) {
             return score;
@@ -517,7 +539,7 @@ final class MadTurnSearch {
         depthLeft = 0;
         counterattack = true;
         try {
-            // Search public combat declarations, passing optional priority.
+            awaitingMain = compareMain;
             // The engine handles untap, attack restrictions, damage and triggers.
             if (reply.getTurn().play(reply, reply.getPlayer(opponent))) {
                 return score;
@@ -544,6 +566,7 @@ final class MadTurnSearch {
             }
             return score;
         } finally {
+            awaitingMain = false;
             counterattack = false;
             combatFinished = false;
         }

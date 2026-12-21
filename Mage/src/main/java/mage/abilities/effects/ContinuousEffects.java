@@ -1354,6 +1354,11 @@ public class ContinuousEffects implements Serializable {
             if (!effect.getDuration().isFixedController()) {
                 Set<Ability> abilities = effects.getAbility(effect.getId());
                 for (Ability ability : abilities) {
+                    // Shared abilities have no per-object controller. After deserialization
+                    // the canonical instance may never have been assigned a source.
+                    if (ability instanceof MageSingleton) {
+                        continue;
+                    }
                     if (ability.getSourceId() != null) {
                         if (ability.getSourceId().equals(sourceId)) {
                             ability.setControllerId(controllerId);

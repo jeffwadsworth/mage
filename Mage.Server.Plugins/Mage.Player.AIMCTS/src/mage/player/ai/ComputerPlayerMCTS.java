@@ -83,6 +83,9 @@ public class ComputerPlayerMCTS extends ComputerPlayer {
     private MCTSNodeNextAction chooseMove(Game game, NextAction action) {
         String intent = intentTurn == game.getTurnNum() ? attackIntent : null;
         try {
+            if (this instanceof ComputerPlayerFullMC) {
+                return FullPlayout.search(game, playerId, action, skill);
+            }
             if (strategy == null) {
                 return new MCTSExecutor(playerId, skill).search(game, action, intent);
             }

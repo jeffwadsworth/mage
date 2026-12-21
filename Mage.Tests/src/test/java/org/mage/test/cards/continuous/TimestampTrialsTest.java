@@ -6,6 +6,7 @@ import mage.constants.CardType;
 import mage.constants.PhaseStep;
 import mage.constants.SubType;
 import mage.constants.Zone;
+import mage.game.permanent.Permanent;
 import org.junit.Assert;
 import org.junit.Test;
 import org.mage.test.serverside.base.CardTestPlayerBase;
@@ -175,7 +176,7 @@ public class TimestampTrialsTest extends CardTestPlayerBase {
         assertPowerToughness(playerA, "Plains", 1, 1);
         assertPowerToughness(playerA, "Urborg, Tomb of Yawgmoth", 1, 1);
         assertPowerToughness(playerB, "Island", 1, 1);
-        for (var permanent : currentGame.getBattlefield().getAllActivePermanents()) {
+        for (Permanent permanent : currentGame.getBattlefield().getAllActivePermanents()) {
             if (permanent.isLand(currentGame)) {
                 Assert.assertTrue(permanent.hasSubtype(SubType.SWAMP, currentGame));
                 Assert.assertTrue(permanent.isCreature(currentGame));

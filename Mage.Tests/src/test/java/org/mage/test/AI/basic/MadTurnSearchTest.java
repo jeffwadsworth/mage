@@ -6,6 +6,65 @@ import org.junit.Test;
 import org.mage.test.serverside.base.CardTestPlayerBaseWithAIHelps;
 
 public class MadTurnSearchTest extends CardTestPlayerBaseWithAIHelps {
+    private void attackIntoReply(boolean extra, int life) {
+        setLife(playerA, 19);
+        setLife(playerB, life);
+        addCard(Zone.BATTLEFIELD, playerB, "Liliana of the Veil");
+        addCard(Zone.BATTLEFIELD, playerA, "Fire Elemental");
+        addCard(Zone.BATTLEFIELD, playerA, "Mountain");
+        addCard(Zone.BATTLEFIELD, playerA, "Forest", extra ? 7 : 6);
+        addCard(Zone.HAND, playerA, "Scorching Spear");
+        addCard(Zone.HAND, playerA, "Grunn, the Lonely King");
+        addCard(Zone.HAND, playerA, "Mountain");
+        castSpell(1, PhaseStep.PRECOMBAT_MAIN, playerA, "Scorching Spear", "Liliana of the Veil");
+        waitStackResolved(1, PhaseStep.PRECOMBAT_MAIN, playerA);
+        castSpell(1, PhaseStep.PRECOMBAT_MAIN, playerA, "Grunn, the Lonely King");
+        if (extra) {
+            // Keep the same set of attacking options in both positions.
+            waitStackResolved(1, PhaseStep.PRECOMBAT_MAIN, playerA);
+            addCard(Zone.HAND, playerA, "Scryb Sprites");
+            castSpell(1, PhaseStep.PRECOMBAT_MAIN, playerA, "Scryb Sprites");
+        }
+        aiPlayStep(1, PhaseStep.DECLARE_ATTACKERS, playerA);
+        setStopAt(1, PhaseStep.POSTCOMBAT_MAIN);
+        execute();
+    }
+
+    @Test
+    public void removeSourceOfCostlyNextMainReply() {
+        attackIntoReply(false, 17);
+        assertLife(playerB, 17);
+        assertGraveyardCount(playerB, "Liliana of the Veil", 1);
+    }
+
+    @Test
+    public void keepPressureWithCheapAlternative() {
+        attackIntoReply(true, 17);
+        assertLife(playerB, 12);
+        assertCounterCount(playerB, "Liliana of the Veil", mage.counters.CounterType.LOYALTY, 2);
+    }
+
+    @Test
+    public void surrenderCheapestBodyWhenReplyResolves() {
+        addCard(Zone.BATTLEFIELD, playerB, "Liliana of the Veil");
+        addCard(Zone.BATTLEFIELD, playerA, "Fire Elemental");
+        addCard(Zone.BATTLEFIELD, playerA, "Grunn, the Lonely King");
+        addCard(Zone.BATTLEFIELD, playerA, "Scryb Sprites");
+        activateAbility(2, PhaseStep.PRECOMBAT_MAIN, playerB, "-2: Target player sacrifices", playerA);
+        aiPlayStep(2, PhaseStep.PRECOMBAT_MAIN, playerA);
+        setStopAt(2, PhaseStep.BEGIN_COMBAT);
+        execute();
+        assertGraveyardCount(playerA, "Scryb Sprites", 1);
+        assertPermanentCount(playerA, "Fire Elemental", 1);
+        assertPermanentCount(playerA, "Grunn, the Lonely King", 1);
+    }
+
+    @Test
+    public void takeLethalBeforeNextMainReply() {
+        attackIntoReply(false, 5);
+        assertWonTheGame(playerA);
+    }
+
     @Test
     public void preserveSafeChoiceOnRepeatedTrigger() {
         setLife(playerA, 13);

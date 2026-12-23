@@ -20,6 +20,12 @@ import java.util.concurrent.TimeUnit;
  */
 final class MCTSExecutor {
     private static final int MAX_DECISIONS = 64;
+    private FullPlayout.Tree fullTree;
+
+    MCTSExecutor(UUID actor, FullPlayout.Tree tree) {
+        this(actor, 1, null, Long.MAX_VALUE);
+        fullTree = tree;
+    }
     private final UUID actor;
     private final int iterations;
     private final StrategicPlan plan;
@@ -914,6 +920,9 @@ final class MCTSExecutor {
     }
 
     boolean decide(MCTSPlayer player, Game sim, NextAction decision) {
+        if (fullTree != null) {
+            return fullTree.decide(player, sim, decision);
+        }
         if (probe != null) {
             return probe.decide(player, sim, decision);
         }

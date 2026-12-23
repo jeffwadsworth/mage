@@ -9,9 +9,16 @@ import static org.junit.Assert.*;
 
 public class MonteHorizonTest extends CardTestPlayerBaseWithMonteCarloAIHelps {
     @Test
+    public void distinguishUnavailableAlternativesFromDeadlinePasses() {
+        assertEquals("no completed alternative to compare", MCTSExecutor.comparisonFailure(false));
+        assertEquals("deadline before first comparison", MCTSExecutor.comparisonFailure(true));
+    }
+
+    @Test
     public void reserveTimeWithinOriginalDeadline() {
-        assertEquals(300, MCTSExecutor.surveyBudget(500));
-        assertEquals(0, MCTSExecutor.surveyBudget(0));
+        assertEquals(300, MCTSExecutor.surveyBudget(500, true));
+        assertEquals(250, MCTSExecutor.surveyBudget(500, false));
+        assertEquals(0, MCTSExecutor.surveyBudget(0, true));
     }
 
     @Test

@@ -10,7 +10,7 @@ import java.util.Collections;
 import java.util.UUID;
 import java.util.function.Consumer;
 
-/** Live snapshots received only for seats the server allows us to inspect. */
+/** Snapshots received only for seats the server allows us to inspect. */
 final class AiInspector extends JPanel {
     private final JComboBox<String> chooser = new JComboBox<>();
     private final JTextArea report = new JTextArea();

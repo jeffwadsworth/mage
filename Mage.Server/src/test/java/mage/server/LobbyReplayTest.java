@@ -41,6 +41,63 @@ class LobbyReplayTest {
             MulliganType.GAME_DEFAULT.getMulligan(0), 60, 20, 7);
 
     @Test
+    void replayInspectionUsesRecordedZonesAndNeverShowsFutureDecisions() {
+        ComputerPlayer7 bot = new ComputerPlayer7("Bot", RangeOfInfluence.ALL, 3);
+        ComputerPlayerMCTS other = new ComputerPlayerMCTS("Other", RangeOfInfluence.ALL, 3);
+        game.addPlayer(bot, new Deck());
+        game.addPlayer(other, new Deck());
+        match.addPlayer(bot, new Deck());
+        match.addPlayer(other, new Deck());
+        UUID id = bot.getId();
+        Card first = new Shock(id, new CardSetInfo("Shock", "M19", "156", Rarity.COMMON));
+        Card second = new Forest(id, new CardSetInfo("Forest", "M19", "277", Rarity.LAND));
+        game.loadCards(new java.util.HashSet<>(Arrays.asList(first, second)), id);
+        bot.getLibrary().putOnTop(second, game);
+        bot.getLibrary().putOnTop(first, game);
+        game.setSaveGame(true);
+        GameStates states = game.getGameStates();
+        states.save(game.getState());
+        assertThat(GameView.forReplay(game, 0, true).getAiSeats()).isEmpty();
+        states.enableAnalysis();
+        states.record(game, id, "MAD", "Priority", "before");
+        bot.getLibrary().remove(first.getId(), game);
+        bot.getHand().add(first);
+        states.record(game, id, "MAD", "Priority", "after");
+
+        GameView start = GameView.forReplay(game, 0, true);
+        assertThat(start.getReplayDecisions()).hasSize(2);
+        assertThat(start.getAiSeats()).hasSize(2).allMatch(seat -> seat.thinking == null);
+        GameView later = GameView.forReplay(game, 2, false);
+        assertThat(later.getReplayDecisions()).isNull();
+        GameView.AiSeat drawn = later.getAiSeats().stream().filter(s -> id.equals(s.id)).findFirst().get();
+        assertThat(drawn.hand).containsExactly("Shock");
+        assertThat(drawn.library).containsExactly("Forest");
+        assertThat(drawn.thinking.details).isEqualTo("after");
+        GameView.AiSeat earlier = GameView.forReplay(game, 1, false).getAiSeats().stream()
+                .filter(s -> id.equals(s.id)).findFirst().get();
+        assertThat(earlier.hand).isEmpty();
+        assertThat(earlier.library).containsExactly("Shock", "Forest");
+        assertThat(earlier.thinking.details).isEqualTo("before");
+        assertThat(new GameView(game.getState(), game, null, null).getAiSeats()).isEmpty();
+    }
+
+    @Test
+    void replayWithHumanSeatDoesNotExposePrivateZones() {
+        ComputerPlayer7 bot = new ComputerPlayer7("Bot", RangeOfInfluence.ALL, 3);
+        HumanPlayer human = new HumanPlayer("Human", RangeOfInfluence.ALL, 3);
+        match.addPlayer(human, new Deck());
+        match.addPlayer(bot, new Deck());
+        game.addPlayer(human, new Deck());
+        game.addPlayer(bot, new Deck());
+        game.setSaveGame(true);
+        game.getGameStates().enableAnalysis();
+        game.getGameStates().record(game, bot.getId(), "MAD", "Priority", "private");
+        GameView view = GameView.forReplay(game, 0, true);
+        assertThat(view.getAiSeats()).isEmpty();
+        assertThat(view.getReplayDecisions()).isNull();
+    }
+
+    @Test
     void practiceShowsOnlyBotZonesAndLatestDecisionWithoutSavingHistory() {
         HumanPlayer human = new HumanPlayer("Solo", RangeOfInfluence.ALL, 3);
         ComputerPlayer7 bot = new ComputerPlayer7("Bot", RangeOfInfluence.ALL, 3);

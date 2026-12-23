@@ -113,7 +113,7 @@ public final class GamePanel extends javax.swing.JPanel {
     GamePane gamePane;
     private ReplayTask replayTask;
     private ReplaySequence sequence;
-    private ReplayAnalysisPanel replayAnalysis;
+    private final ReplayAnalysisControls replayControls;
     private final JPanel aiControls = new JPanel(new FlowLayout(FlowLayout.LEFT, 5, 2));
     private AiInspector inspector;
     private DuelDashboard duelDashboard;
@@ -281,6 +281,7 @@ public final class GamePanel extends javax.swing.JPanel {
         pnlReplay.add(btnNextPlay);
         pnlReplay.add(btnSkipForward);
         pnlReplay.add(btnStopReplay);
+        replayControls = new ReplayAnalysisControls(pnlReplay, aiControls, splitBattlefieldAndChats, splitChatAndLogs);
         JPanel controls = new JPanel(new BorderLayout());
         controls.setOpaque(false);
         controls.add(pnlReplay, BorderLayout.NORTH);
@@ -951,6 +952,7 @@ public final class GamePanel extends javax.swing.JPanel {
         this.btnSkipToNextTurn.setVisible(false);
         this.btnSwitchHands.setVisible(false);
         this.btnStopWatching.setVisible(false);
+        replayControls.reset();
         sequence = ReplaySequence.take(gameId);
         if (sequence != null) {
             pnlReplay.add(new JLabel(sequence.label()));
@@ -981,29 +983,14 @@ public final class GamePanel extends javax.swing.JPanel {
     public synchronized void init(int messageId, GameView game, boolean callGameUpdateAfterInit) {
         addPlayers(game);
         if (pnlReplay.isVisible()) {
-            if (game.getReplayDecisions() != null && !game.getReplayDecisions().isEmpty()) {
-                replayAnalysis = new ReplayAnalysisPanel(game.getReplayDecisions(), game.getReplaySize(), offset -> {
-                    pauseReplay();
-                    if (offset != 0) {
-                        SessionHandler.skipForward(gameId, offset);
-                    }
-                });
-                if (sequence != null) {
-                    replayAnalysis.follow(sequence.followedPlayer);
-                }
-                JTabbedPane tabs = new JTabbedPane();
-                tabs.addTab("AI analysis", replayAnalysis);
-                tabs.addTab("Chat & log", splitChatAndLogs);
-                splitBattlefieldAndChats.setRightComponent(tabs);
-                JButton analysis = new JButton("Analysis");
-                analysis.addActionListener(e -> {
-                    tabs.setSelectedComponent(replayAnalysis);
-                    int width = splitBattlefieldAndChats.getWidth();
-                    splitBattlefieldAndChats.setDividerLocation(Math.max(width / 2, width - 350));
-                });
-                pnlReplay.add(analysis);
-                pnlReplay.revalidate();
-            }
+            replayControls.install(game.getReplayDecisions(), game.getReplaySize(),
+                    sequence == null ? null : sequence.followedPlayer, offset -> {
+                        pauseReplay();
+                        if (offset != 0) {
+                            SessionHandler.skipForward(gameId, offset);
+                        }
+                    });
+            replayControls.display(game);
             if (sequence != null && sequence.autoplay) {
                 btnPlayActionPerformed(null);
             }
@@ -1132,7 +1119,11 @@ public final class GamePanel extends javax.swing.JPanel {
     }
 
     private void updateInspector(GameView game) {
-        if (pnlReplay.isVisible() || game.getAiSeats().isEmpty()) {
+        if (pnlReplay.isVisible()) {
+            replayControls.display(game);
+            return;
+        }
+        if (game.getAiSeats().isEmpty()) {
             return;
         }
         if (inspector == null) {
@@ -1174,9 +1165,6 @@ public final class GamePanel extends javax.swing.JPanel {
 
     public synchronized void updateGame(int messageId, GameView game, boolean showPlayable, Map<String, Serializable> options, Set<UUID> targets) {
         updateInspector(game);
-        if (replayAnalysis != null && game.getReplaySize() > 0) {
-            replayAnalysis.display(game.getReplayFrame());
-        }
         keepLastGameData(messageId, game, showPlayable, options, targets);
 
         if (this.players.isEmpty() && !game.getPlayers().isEmpty()) {
@@ -2231,8 +2219,8 @@ public final class GamePanel extends javax.swing.JPanel {
             pnlReplay.setVisible(false);
             if (sequence != null && sequence.hasNext() && "game ended".equals(message)) {
                 ReplaySequence next = sequence;
-                if (replayAnalysis != null) {
-                    next.followedPlayer = replayAnalysis.followedPlayer();
+                if (replayControls.panel() != null) {
+                    next.followedPlayer = replayControls.panel().followedPlayer();
                 }
                 sequence = null;
                 SwingUtilities.invokeLater(() -> {

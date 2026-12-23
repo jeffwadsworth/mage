@@ -12,6 +12,7 @@ import mage.designations.Designation;
 import mage.game.ExileZone;
 import mage.game.Game;
 import mage.game.GameState;
+import mage.game.GameStates;
 import mage.game.combat.CombatGroup;
 import mage.game.command.Dungeon;
 import mage.game.command.Emblem;
@@ -65,12 +66,12 @@ public class GameView implements Serializable {
         public final List<String> library = new ArrayList<>();
         public final mage.game.GameStates.Decision thinking;
 
-        private AiSeat(Player player, Game game) {
+        private AiSeat(Player player, Game game, GameStates.Decision decision) {
             id = player.getId();
             name = player.getName();
             player.getHand().getCards(game).forEach(card -> hand.add(card.getName()));
             player.getLibrary().getCards(game).forEach(card -> library.add(card.getName()));
-            thinking = game.getGameStates().latestDecision(id);
+            thinking = decision;
         }
     }
 
@@ -81,6 +82,33 @@ public class GameView implements Serializable {
     }
     private int replayFrame;
     private int replaySize;
+
+    /** Build the inspector from the recorded frame, never the final or live seat state. */
+    public static GameView forReplay(Game game, int frame, boolean initial) {
+        GameStates history = game.getGameStates();
+        GameState state = history.get(frame);
+        GameView view = new GameView(state, game, null, null);
+        view.aiSeats = null;
+        List<GameStates.Decision> decisions = history.getDecisions();
+        boolean inspect = !decisions.isEmpty() && !game.isSimulation()
+                && history.get(0).getPlayers().values().stream().noneMatch(Player::isHuman)
+                && state.getPlayers().values().stream().noneMatch(Player::isHuman);
+        view.setReplayFrame(frame, history.getSize(), initial && inspect ? decisions : null);
+        if (inspect) {
+            Map<UUID, GameStates.Decision> latest = new HashMap<>();
+            for (GameStates.Decision decision : decisions) {
+                if (decision.frame > frame) {
+                    break;
+                }
+                latest.put(decision.player, decision);
+            }
+            view.aiSeats = new ArrayList<>();
+            for (Player player : state.getPlayers().values()) {
+                view.aiSeats.add(new AiSeat(player, game, latest.get(player.getId())));
+            }
+        }
+        return view;
+    }
 
     public void setReplayFrame(int frame, int size, List<mage.game.GameStates.Decision> decisions) {
         this.replayFrame = frame;
@@ -158,7 +186,7 @@ public class GameView implements Serializable {
                 if (aiSeats == null) {
                     aiSeats = new ArrayList<>();
                 }
-                aiSeats.add(new AiSeat(player, game));
+                aiSeats.add(new AiSeat(player, game, game.getGameStates().latestDecision(player.getId())));
             }
             PlayerView playerView = new PlayerView(player, state, game, createdForPlayerId, watcherUserId);
             players.add(playerView);

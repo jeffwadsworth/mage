@@ -26,8 +26,7 @@ import java.util.UUID;
 import static org.junit.Assert.*;
 
 public class ReplayAnalysisTest {
-    @Test
-    public void filterAndSeekWithoutMovingBoardOnRefresh() throws Exception {
+    private static GameStates recordedDecisions() {
         Game game = new TwoPlayerDuel(MultiplayerAttackOption.LEFT, RangeOfInfluence.ALL,
                 MulliganType.GAME_DEFAULT.getMulligan(0), 60, 20, 7);
         Player mad = new ComputerPlayer7("A", RangeOfInfluence.ALL, 3);
@@ -40,6 +39,51 @@ public class ReplayAnalysisTest {
         states.record(game, mad.getId(), "MAD", "Attack", "Selected attacker");
         game.saveState(false);
         states.record(game, mc.getId(), "Monte Carlo", "Block", "Block with River Boa");
+        return states;
+    }
+
+    @Test
+    public void repeatedReplayInitKeepsOneWorkingAnalysisButton() throws Exception {
+        GameStates states = recordedDecisions();
+        SwingUtilities.invokeAndWait(() -> {
+            JPanel toolbar = new JPanel();
+            JSplitPane sidebar = new JSplitPane();
+            JSplitPane chat = new JSplitPane();
+            sidebar.setRightComponent(chat);
+            sidebar.setSize(1000, 600);
+            ReplayAnalysisControls controls = new ReplayAnalysisControls(toolbar, new JPanel(), sidebar, chat);
+            JButton button = find(toolbar, JButton.class);
+            assertFalse(button.isVisible());
+            for (int game = 0; game < 2; game++) {
+                controls.install(new ArrayList<>(), 0, null, offset -> fail());
+                assertFalse(button.isVisible());
+                UUID followed = states.getDecisions().get(game).player;
+                controls.install(states.getDecisions(), states.getSize(), followed, offset -> fail());
+                ReplayAnalysisPanel current = controls.panel();
+                controls.install(states.getDecisions(), states.getSize(), null, offset -> fail());
+                controls.install(states.getDecisions(), states.getSize(), null, offset -> fail());
+                assertEquals(followed, current.followedPlayer());
+                assertSame(current, controls.panel());
+                assertEquals(1, toolbar.getComponentCount());
+                assertEquals(1, button.getActionListeners().length);
+                assertTrue(button.isVisible());
+                JTabbedPane tabs = (JTabbedPane) sidebar.getRightComponent();
+                tabs.setSelectedComponent(chat);
+                button.doClick(0);
+                assertSame(current, tabs.getSelectedComponent());
+                assertEquals(650, sidebar.getDividerLocation());
+                controls.reset();
+                assertFalse(button.isVisible());
+                assertSame(chat, sidebar.getRightComponent());
+                assertNull(controls.panel());
+            }
+        });
+    }
+
+    @Test
+    public void filterAndSeekWithoutMovingBoardOnRefresh() throws Exception {
+        GameStates states = recordedDecisions();
+        UUID madId = states.getDecisions().get(0).player;
         SwingUtilities.invokeAndWait(() -> {
             List<Integer> offsets = new ArrayList<>();
             ReplayAnalysisPanel panel = new ReplayAnalysisPanel(states.getDecisions(), states.getSize(), offsets::add);
@@ -49,8 +93,8 @@ public class ReplayAnalysisTest {
             assertEquals(3, seats.getItemCount());
             panel.display(2);
             assertTrue(report.getText().contains("River Boa"));
-            panel.follow(mad.getId());
-            assertEquals(mad.getId(), panel.followedPlayer());
+            panel.follow(madId);
+            assertEquals(madId, panel.followedPlayer());
             assertEquals(1, choices.getModel().getSize());
             assertTrue(report.getText().contains("Selected attacker"));
             seats.setSelectedIndex(0);
@@ -61,6 +105,61 @@ public class ReplayAnalysisTest {
             assertEquals(1, choices.getModel().getSize());
             choices.setSelectedIndex(0);
             assertEquals(Arrays.asList(-2, 2), offsets);
+        });
+    }
+
+    @Test
+    public void replayInspectionSurvivesSeeksAndSharesTheAnalysisTabs() throws Exception {
+        Game game = new TwoPlayerDuel(MultiplayerAttackOption.LEFT, RangeOfInfluence.ALL,
+                MulliganType.GAME_DEFAULT.getMulligan(0), 60, 20, 7);
+        Player mad = new ComputerPlayer7("A", RangeOfInfluence.ALL, 3);
+        Player mc = new ComputerPlayerMCTS("B", RangeOfInfluence.ALL, 3);
+        game.addPlayer(mad, new Deck());
+        game.addPlayer(mc, new Deck());
+        TwoPlayerMatch match = new TwoPlayerMatch(new MatchOptions("Bots", "Two Player Duel", false));
+        match.addPlayer(mad, new Deck());
+        match.addPlayer(mc, new Deck());
+        game.setSaveGame(true);
+        GameStates states = game.getGameStates();
+        states.enableAnalysis();
+        states.record(game, mad.getId(), "MAD", "Attack", "42 pts");
+        states.record(game, mc.getId(), "Monte Carlo", "Block", "120 simulations");
+        GameView first = GameView.forReplay(game, 0, true);
+        GameView second = GameView.forReplay(game, 1, false);
+        SwingUtilities.invokeAndWait(() -> {
+            JPanel toolbar = new JPanel();
+            JPanel seats = new JPanel();
+            JSplitPane sidebar = new JSplitPane();
+            ReplayAnalysisControls controls = new ReplayAnalysisControls(toolbar, seats, sidebar, new JSplitPane());
+            controls.install(first.getReplayDecisions(), first.getReplaySize(), null, offset -> fail());
+            controls.display(first);
+            JComboBox<?> chooser = find(seats, JComboBox.class);
+            chooser.setSelectedItem("B");
+            controls.display(second);
+            JTabbedPane tabs = (JTabbedPane) sidebar.getRightComponent();
+            List<String> buttons = new ArrayList<>();
+            for (Component child : seats.getComponents()) {
+                if (child instanceof JButton) {
+                    JButton button = (JButton) child;
+                    buttons.add(button.getText());
+                    button.doClick(0);
+                    assertTrue(tabs.getSelectedComponent() instanceof AiInspector);
+                    assertTrue(find(tabs, AiInspector.class).isVisible());
+                    assertTrue(find((Container) tabs.getSelectedComponent(), JTextArea.class)
+                            .getText().contains("B   /   " + button.getText()));
+                }
+            }
+            assertEquals(Arrays.asList("Hand", "Library", "Thinking"), buttons);
+            JTextArea report = find((Container) tabs.getSelectedComponent(), JTextArea.class);
+            assertTrue(report.getText().contains("120 simulations"));
+            controls.display(first);
+            assertFalse(report.getText().contains("120 simulations"));
+            assertEquals("B", chooser.getSelectedItem());
+            find(toolbar, JButton.class).doClick(0);
+            assertSame(controls.panel(), tabs.getSelectedComponent());
+            controls.reset();
+            assertFalse(seats.isVisible());
+            assertEquals(0, seats.getComponentCount());
         });
     }
 

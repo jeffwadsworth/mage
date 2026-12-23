@@ -98,7 +98,7 @@ final class MadTurnSearch {
     private final Map<String, String> preferred;
     private boolean checkDefense;
     private boolean preview;
-    private static final int RESOLUTION_ONLY = -1;
+    static final int RESOLUTION_ONLY = -1;
     private boolean hasFallback;
     private UUID setupSource;
     private boolean pendingSetup;
@@ -111,6 +111,8 @@ final class MadTurnSearch {
     private boolean compareMain;
     private boolean awaitingMain;
     private boolean combatFinished;
+    private boolean checkingTransition;
+    private final Set<UUID> originalDelayed = new HashSet<>();
 
     void loadScores(Map<String, Integer> history) {
         estimates.putAll(history);
@@ -215,6 +217,7 @@ final class MadTurnSearch {
         Game game = prepare(initial);
         strategy = ((ComputerPlayer) game.getPlayer(perspective)).getStrategy();
         firstTurn = game.getTurnNum();
+        game.getState().getDelayed().forEach(d -> originalDelayed.add(d.getId()));
         for (Permanent permanent : game.getBattlefield().getAllActivePermanents()) {
             if (permanent.isBattle(game)) {
                 existingBattles.add(permanent.getId());
@@ -240,7 +243,8 @@ final class MadTurnSearch {
                 || crowded(game) && game.getPlayers().values().stream().allMatch(p ->
                 game.getBattlefield().getAllActivePermanents(p.getId()).stream()
                         .filter(c -> c.isCreature(game) && c.getPower().getValue() > 0).limit(3).count() == 3));
-        if (checkDefense && game.getStack().isEmpty() && crowded(game)
+        if (checkDefense && game.getStack().isEmpty()
+                && (crowded(game) || attack == null && game.getTurnStepType() == PhaseStep.BEGIN_COMBAT)
                 && (Boolean.TRUE.equals(attack) || game.getTurnStepType() == PhaseStep.PRECOMBAT_MAIN
                 || game.getTurnStepType() == PhaseStep.BEGIN_COMBAT)) {
             Result finish = checkFinish(game, attack);
@@ -308,6 +312,7 @@ final class MadTurnSearch {
         }
     }
 
+    // Even a small board may already win without spending another resource.
     // Give the widest declaration a short, isolated engine search before
     // the breadth of setup actions consumes this window. Recheck at declaration.
     private Result checkFinish(Game game, Boolean attack) {
@@ -428,6 +433,15 @@ final class MadTurnSearch {
     }
 
     void priority(Game game, UUID actor) {
+        if (checkingTransition) {
+            if (timedOut() || ++priorities > 64
+                    || game.getTurnStepType() == PhaseStep.PRECOMBAT_MAIN) {
+                game.pause();
+            } else {
+                game.getPlayer(actor).pass(game);
+            }
+            return;
+        }
         if (setupSource != null && !counterattack && game.getTurnNum() == firstTurn) {
             pendingSetup |= ResolutionAudit.pending(game, setupSource);
             usedSetup |= ResolutionAudit.triggered(game, setupSource);
@@ -524,12 +538,52 @@ final class MadTurnSearch {
         return value;
     }
 
+    private static void advanceTurn(Game reply, UUID nextPlayer) {
+        for (Player player : reply.getPlayers().values()) {
+            player.endOfTurn(reply);
+        }
+        reply.getState().resetWatchers();
+        reply.getState().cleanupPermanentCostsTags(reply);
+        reply.getState().setTurnNum(reply.getTurnNum() + 1);
+        reply.getState().setPlayerByOrderId(nextPlayer);
+        reply.getState().setActivePlayerId(nextPlayer);
+    }
+
+    private boolean newPending(Game game) {
+        return game.getState().getDelayed().stream().anyMatch(d -> !originalDelayed.contains(d.getId()));
+    }
+
+    // A newly scheduled event can change the outcome before another
+    // voluntary play. Check terminal results only, never credit the draw.
+    private boolean losesAtTransition(Game game) {
+        Game reply = copy(game);
+        if (reply.getState().getTurnMods().useNextExtraTurn() != null) {
+            return false;
+        }
+        advanceTurn(reply, perspective);
+        checkingTransition = true;
+        priorities = 0;
+        try {
+            reply.getTurn().play(reply, reply.getPlayer(perspective));
+            return reply.getTotalErrorsCount() == game.getTotalErrorsCount()
+                    && reply.getPlayer(perspective).hasLost();
+        } finally {
+            checkingTransition = false;
+        }
+    }
+
     private Integer scoreLeaf(Game game) {
         if (game.isPaused() && !combatFinished && !horizon) {
             return null;
         }
         if (counterattack && !race && !game.checkIfGameIsOver()) {
             return 0; // any surviving defense refutes forced lethal
+        }
+        if (!counterattack && game.getTurnNum() == firstTurn && game.getPlayers().size() == 2
+                && !perspective.equals(game.getActivePlayerId()) && !game.getState().isExtraTurn()
+                && !game.checkIfGameIsOver() && !exhausted() && newPending(game)
+                && losesAtTransition(game)) {
+            return GameStateEvaluator2.LOSE_GAME_SCORE;
         }
         int score = evaluate(game, perspective);
         if (strategy != null && !game.checkIfGameIsOver()) {
@@ -552,14 +606,7 @@ final class MadTurnSearch {
         if (reply.getState().getTurnMods().useNextExtraTurn() != null) {
             return score;
         }
-        for (Player player : reply.getPlayers().values()) {
-            player.endOfTurn(reply);
-        }
-        reply.getState().resetWatchers();
-        reply.getState().cleanupPermanentCostsTags(reply);
-        reply.getState().setTurnNum(reply.getTurnNum() + 1);
-        reply.getState().setPlayerByOrderId(opponent);
-        reply.getState().setActivePlayerId(opponent);
+        advanceTurn(reply, opponent);
         pending = null;
         priorities = 0;
         depthLeft = 0;
@@ -767,11 +814,12 @@ final class MadTurnSearch {
                 }
                 value = evaluate(sim, actor);
                 if (!(move.play instanceof PassAbility) && !sim.checkIfGameIsOver()
-                        && spentTarget(game, sim, move.play)) {
-                    // The shallow preview has no continuation to exploit a
-                    // transient gain on an object consumed by this payment.
-                    // Compare both copies after expiry so unrelated temporary
-                    // changes cancel. Deeper searches still get the full move.
+                        && (spentTarget(game, sim, move.play)
+                        || game.getTurnStepType() == PhaseStep.POSTCOMBAT_MAIN)) {
+                    // A short preview cannot demonstrate a follow-up after
+                    // combat or use a target spent as payment. Compare both
+                    // copies after expiry so unrelated changes cancel. Deeper
+                    // searches can still demonstrate a productive sequence.
                     Game baseline = copy(game);
                     int before = evaluate(baseline, actor);
                     baseline.getState().removeEotEffects(baseline);

@@ -45,6 +45,26 @@ public class MadPriorityOutcomeTest extends CardTestPlayerBaseWithAIHelps {
     }
 
     @Test
+    public void keepWinningAttackAfterDeclaration() {
+        addCard(BATTLEFIELD, playerA, "Plains");
+        addCard(BATTLEFIELD, playerA, "Mountain");
+        addCard(BATTLEFIELD, playerA, "Grizzly Bears");
+        addCard(BATTLEFIELD, playerA, "Noble Hierarch");
+        addCard(HAND, playerA, "Lightning Helix");
+        setLife(playerB, 3);
+        attack(1, playerA, "Grizzly Bears");
+        runCode("pending lethal damage", 1, DECLARE_ATTACKERS, playerA, (info, player, game) -> {
+            // The isolated finish probe must work even if there is only
+            // one node left in the ordinary priority search.
+            MadTurnSearch.Result best = search(game, player.getId(), 1, 2);
+            assertTrue(best.play instanceof PassAbility);
+            assertEquals(GameStateEvaluator2.WIN_GAME_SCORE, best.value);
+        });
+        setStopAt(1, DECLARE_BLOCKERS);
+        execute();
+    }
+
+    @Test
     public void resolveNewObligationBeforeScoringSearch() {
         addCard(HAND, playerB, "Summoner's Pact");
         addCard(LIBRARY, playerB, "Grizzly Bears");

@@ -243,10 +243,13 @@ final class MadTurnSearch {
                 || crowded(game) && game.getPlayers().values().stream().allMatch(p ->
                 game.getBattlefield().getAllActivePermanents(p.getId()).stream()
                         .filter(c -> c.isCreature(game) && c.getPower().getValue() > 0).limit(3).count() == 3));
-        if (checkDefense && game.getStack().isEmpty()
-                && (crowded(game) || attack == null && game.getTurnStepType() == PhaseStep.BEGIN_COMBAT)
-                && (Boolean.TRUE.equals(attack) || game.getTurnStepType() == PhaseStep.PRECOMBAT_MAIN
-                || game.getTurnStepType() == PhaseStep.BEGIN_COMBAT)) {
+        // A pending trigger can be part of the winning line. Let the engine
+        // resolve the stack and check blocks before spending another resource.
+        PhaseStep step = game.getTurnStepType();
+        boolean beforeDamage = attack == null && !step.isBefore(PhaseStep.PRECOMBAT_MAIN)
+                && step.isBefore(PhaseStep.COMBAT_DAMAGE);
+        if (checkDefense && (beforeDamage
+                || Boolean.TRUE.equals(attack) && game.getStack().isEmpty() && crowded(game))) {
             Result finish = checkFinish(game, attack);
             if (finish != null) {
                 publish(finish);

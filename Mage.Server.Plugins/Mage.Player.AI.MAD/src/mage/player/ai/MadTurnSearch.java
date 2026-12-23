@@ -107,6 +107,7 @@ final class MadTurnSearch {
     private boolean priorityPreview;
     private boolean previewContinuation;
     private boolean counterattack;
+    private boolean finishProbe;
     private boolean compareMain;
     private boolean awaitingMain;
     private boolean combatFinished;
@@ -239,6 +240,15 @@ final class MadTurnSearch {
                 || crowded(game) && game.getPlayers().values().stream().allMatch(p ->
                 game.getBattlefield().getAllActivePermanents(p.getId()).stream()
                         .filter(c -> c.isCreature(game) && c.getPower().getValue() > 0).limit(3).count() == 3));
+        if (checkDefense && game.getStack().isEmpty() && crowded(game)
+                && (Boolean.TRUE.equals(attack) || game.getTurnStepType() == PhaseStep.PRECOMBAT_MAIN
+                || game.getTurnStepType() == PhaseStep.BEGIN_COMBAT)) {
+            Result finish = checkFinish(game, attack);
+            if (finish != null) {
+                publish(finish);
+                return;
+            }
+        }
         List<Ability> plays = attack == null ? options(game, perspective) : null;
         if (plays != null) {
             plays.removeIf(play -> TemporaryCombatTrick.hold(game, play));
@@ -296,6 +306,22 @@ final class MadTurnSearch {
                 break;
             }
         }
+    }
+
+    // Give the widest declaration a short, isolated engine search before
+    // the breadth of setup actions consumes this window. Recheck at declaration.
+    private Result checkFinish(Game game, Boolean attack) {
+        long now = System.nanoTime();
+        MadTurnSearch probe = new MadTurnSearch(perspective, 32,
+                now + (deadline - now) / 4, true, Collections.emptyMap());
+        probe.finishProbe = true;
+        probe.firstTurn = firstTurn;
+        probe.preview = true;
+        List<Ability> pass = attack == null ? Collections.singletonList(new PassAbility()) : null;
+        Result result = probe.expand(probe.copy(game), new Decision(perspective, attack != null, pass),
+                0, Integer.MIN_VALUE, Integer.MAX_VALUE, false);
+        return !probe.interrupted && result != null && result.value == GameStateEvaluator2.WIN_GAME_SCORE
+                ? result : null;
     }
 
     private List<Ability> options(Game game, UUID actor) {
@@ -632,7 +658,11 @@ final class MadTurnSearch {
         boolean maximize = actor.equals(perspective);
         List<Result> moves = new ArrayList<>();
         if (decision.plays == null) {
-            for (Map<UUID, List<UUID>> plan : plans(game, actor, decision.attack)) {
+            List<Map<UUID, List<UUID>>> declarations = plans(game, actor, decision.attack);
+            if (finishProbe && decision.attack) {
+                declarations = Collections.singletonList(Collections.max(declarations, Comparator.comparingInt(Map::size)));
+            }
+            for (Map<UUID, List<UUID>> plan : declarations) {
                 moves.add(new Result(null, plan, 0));
             }
         } else {
@@ -736,6 +766,18 @@ final class MadTurnSearch {
                     continue;
                 }
                 value = evaluate(sim, actor);
+                if (!(move.play instanceof PassAbility) && !sim.checkIfGameIsOver()
+                        && spentTarget(game, sim, move.play)) {
+                    // The shallow preview has no continuation to exploit a
+                    // transient gain on an object consumed by this payment.
+                    // Compare both copies after expiry so unrelated temporary
+                    // changes cancel. Deeper searches still get the full move.
+                    Game baseline = copy(game);
+                    int before = evaluate(baseline, actor);
+                    baseline.getState().removeEotEffects(baseline);
+                    sim.getState().removeEotEffects(sim);
+                    value = Math.min(value, before + evaluate(sim, actor) - evaluate(baseline, actor));
+                }
             } else {
                 if (root && !wasted.isEmpty() && wasted.contains(move.key())) {
                     continue;
@@ -842,6 +884,18 @@ final class MadTurnSearch {
             }
         }
         return true;
+    }
+
+    private static boolean spentTarget(Game before, Game after, Ability action) {
+        for (UUID id : AiAnalysis.targets(action)) {
+            Permanent old = before.getPermanent(id);
+            Permanent now = after.getPermanent(id);
+            if (old != null && now != null && !old.isTapped() && now.isTapped()
+                    && old.getControllerId().equals(action.getControllerId())) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private int evaluate(Game game, UUID player) {

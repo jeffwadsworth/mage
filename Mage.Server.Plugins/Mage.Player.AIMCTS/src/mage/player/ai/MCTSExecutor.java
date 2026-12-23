@@ -62,6 +62,21 @@ final class MCTSExecutor {
     }
     private double rootOffset;
     private boolean shortComparison;
+    private boolean surveying;
+    private boolean awaitingPair;
+    private int resolutionDepth = -1;
+    private Game forecastWorld;
+    private boolean forecasting;
+    private boolean reachedWindow;
+    private int forecastSteps;
+
+
+    // Lend part of the verification reserve to the first pair only. Once
+    // evidence exists, further sampling must leave the full reserve intact.
+    static long surveyBudget(long limit, boolean awaitingPair) {
+        return awaitingPair ? limit - (limit / 5) * 2 : limit / 2;
+    }
+
     private boolean verifying;
     private boolean terminal;
     private int confirmations;
@@ -226,8 +241,12 @@ final class MCTSExecutor {
         return Math.min(budget, elapsed + Math.max(0, budget - elapsed) / 8);
     }
 
+    static int comparisonDepth(int depth, long elapsed, long budget) {
+        return depth > 2 || elapsed >= budget / 4 ? depth : -1;
+    }
+
     private boolean expired() {
-        return Thread.currentThread().isInterrupted() || System.nanoTime() - start >= budget;
+        return Thread.currentThread().isInterrupted() || System.nanoTime() - start >= (surveying ? surveyBudget(budget, awaitingPair) : budget);
     }
 
     MCTSNodeNextAction search(Game live, NextAction decision) {
@@ -242,8 +261,17 @@ final class MCTSExecutor {
         String status = "error";
         try {
             selected = run(live, decision);
+            surveying = false;
             if (selected instanceof PriorityNextAction && !selected.isPass()) {
                 selected = validateCommitment(live, (PriorityNextAction) selected);
+                if (selected instanceof PriorityNextAction && !selected.isPass()
+                        && selected != winningSetup && !continuations.containsKey(selected.key) && !expired()) {
+                    PriorityNextAction pass = new PriorityNextAction(actor, new mage.abilities.common.PassAbility());
+                    if (avoidableLoss(forecastWorld, selected, pass)) {
+                        note(live, selected, "terminal loss before next main phase avoided by passing");
+                        selected = pass;
+                    }
+                }
             }
             if (selected != null && continuations.containsKey(selected.key)) {
                 ((PriorityNextAction) selected).plannedAttack = continuations.get(selected.key);
@@ -273,7 +301,8 @@ final class MCTSExecutor {
             return move;
         }
         Game initial = sample(live);
-        review = new MaterialReview(this, initial, actor, System.nanoTime(), TimeUnit.MILLISECONDS.toNanos(100));
+        review = new MaterialReview(this, initial, actor, start,
+                Math.min(budget, System.nanoTime() - start + TimeUnit.MILLISECONDS.toNanos(100)));
         try {
             if (risk && review.hold(move)) {
                 return new PriorityNextAction(actor, new mage.abilities.common.PassAbility());
@@ -308,6 +337,7 @@ final class MCTSExecutor {
         start = System.nanoTime();
         firstTurn = live.getTurnNum();
         Game initial = sample(live);
+        forecastWorld = initial;
         MCTSPlayer player = (MCTSPlayer) initial.getPlayer(actor);
         rootOffset = offsetFor(balance(initial, player));
         List<MCTSNodeNextAction> moves = MCTSNextActionFactory.choices(decision, player, initial);
@@ -391,7 +421,7 @@ final class MCTSExecutor {
                     }
                 }
             }
-            reviewPriority(initial, moves, start, budget / 3);
+            reviewPriority(initial, moves, start, budget / 4);
             if (winningSetup != null && moves.contains(winningSetup)) {
                 note(initial, winningSetup, "winning continuation in resolution review");
                 return winningSetup;
@@ -399,7 +429,7 @@ final class MCTSExecutor {
             if (checkFollowUp) {
                 // Replay a material improvement through the same declaration
                 // window. Never substitute a rollout's cooperative reply.
-                long finishLimit = followUpLimit(budget, moves.size());
+                long finishLimit = followUpLimit(budget / 3, moves.size());
                 for (MCTSNodeNextAction move : moves) {
                     if (System.nanoTime() - start >= finishLimit) {
                         break;
@@ -407,7 +437,7 @@ final class MCTSExecutor {
                     if (move.isPass() || !finishingCandidates.contains(move.key)) {
                         continue;
                     }
-                    review = new MaterialReview(this, initial, actor, start, budget / 2);
+                    review = new MaterialReview(this, initial, actor, start, finishLimit);
                     Game state;
                     try {
                         state = review.toAttackers((PriorityNextAction) move);
@@ -470,7 +500,7 @@ final class MCTSExecutor {
             }
         }
         if (initial.getOpponents(actor, true).size() == 1 && moves.size() > 1) {
-            counterattack = new Counterattack(this, initial, actor, start, budget / 2);
+            counterattack = new Counterattack(this, initial, actor, start, decision == NextAction.PRIORITY ? budget / 3 : budget / 2);
             try {
                 counterattack.screen(moves, decision);
             } finally {
@@ -529,6 +559,8 @@ final class MCTSExecutor {
             long elapsed = System.nanoTime() - start;
             surveyLimit = Math.min(surveyLimit, elapsed + Math.max(0, budget - elapsed) / 3);
         }
+        surveying = plan == null && decision == NextAction.PRIORITY;
+        awaitingPair = true;
         while (attempts < attemptLimit && !expired()) {
             long roundStart = System.nanoTime();
             boolean focus = reserveComparisons && attempts > 0
@@ -552,6 +584,10 @@ final class MCTSExecutor {
             // pass alone. Still sample a fresh world for each comparison.
             quick = attempts == 0 || (focus && decision == NextAction.PRIORITY);
             shortComparison = quick && decision == NextAction.PRIORITY && moves.size() > 10;
+            // Under pressure compare at the next resolution boundary, before
+            // a long queue of unrelated triggers or combat consumes the pair.
+            resolutionDepth = quick && decision == NextAction.PRIORITY
+                    ? comparisonDepth(initial.getStack().size(), System.nanoTime() - start, budget) : -1;
             Game world = attempts == 0 ? initial : sample(live);
             long seed = java.util.concurrent.ThreadLocalRandom.current().nextLong();
             double baseline = Double.NaN;
@@ -582,6 +618,7 @@ final class MCTSExecutor {
                         break;
                     }
                 } else if (!Double.isNaN(value)) {
+                    awaitingPair = false;
                     adaptive.record(move, value, baseline, turnLimit);
                     if (terminal && decision == NextAction.PRIORITY && baseline < 1
                             && live.getOpponents(actor, true).size() == 1
@@ -614,7 +651,9 @@ final class MCTSExecutor {
                 extended = true;
             }
         }
-        MCTSNodeNextAction selected = choose(moves, combat, live);
+        boolean timedOut = expired();
+        surveying = false;
+        MCTSNodeNextAction selected = choose(moves, combat, live, timedOut);
 
         if (decision == NextAction.SELECT_ATTACKERS && selected != null && combat != null
                 && ((SelectAttackersNextAction) selected).size() == 0) {
@@ -662,7 +701,11 @@ final class MCTSExecutor {
                 && !((PriorityNextAction) move).usesRivalPermanent(actor, game);
     }
 
-    private MCTSNodeNextAction choose(List<MCTSNodeNextAction> moves, CombatProbe combat, Game game) {
+    static String comparisonFailure(boolean timedOut) {
+        return timedOut ? "deadline before first comparison" : "no completed alternative to compare";
+    }
+
+    private MCTSNodeNextAction choose(List<MCTSNodeNextAction> moves, CombatProbe combat, Game game, boolean timedOut) {
         MCTSNodeNextAction best = adaptive.reference();
         if (best.isPass() && moves.stream().noneMatch(move -> adaptive.stats(move).count > 0)) {
             for (MCTSNodeNextAction move : moves) {
@@ -671,7 +714,7 @@ final class MCTSExecutor {
                     return move;
                 }
             }
-            note(game, best, "deadline before first comparison");
+            note(game, best, comparisonFailure(timedOut));
             return best;
         }
         if (root.child(best.key).visits() == 0) {
@@ -913,7 +956,60 @@ final class MCTSExecutor {
         }
     }
 
+    // Resolve both lines in the same hidden world without inventing future
+    // plays. Only a completed comparison may override the search.
+    private boolean avoidableLoss(Game world, MCTSNodeNextAction move, MCTSNodeNextAction pass) {
+        forecasting = true;
+        try {
+            return forecast(world, move) == -1 && forecast(world, pass) == 1;
+        } finally {
+            forecasting = false;
+        }
+    }
+
+    // A timeout, failed action or unverified stop is neutral. Only -1
+    // (loss) versus +1 (survival or win) changes the selected action.
+    private int forecast(Game world, MCTSNodeNextAction move) {
+        if (expired()) {
+            return 0;
+        }
+        countProbe();
+        Game sim = world.createSimulationForAI();
+        sim.setGameOptions(world.getOptions().copy());
+        forecastSteps = 0;
+        reachedWindow = false;
+        if (!move.apply(sim.getPlayer(actor), sim)) {
+            return 0;
+        }
+        sim.pause();
+        sim.resume();
+        if (expired() || sim.getTotalErrorsCount() != world.getTotalErrorsCount()) {
+            return 0;
+        }
+        Player me = sim.getPlayer(actor);
+        if (me.hasLost() || me.hasLeft()) {
+            return -1;
+        }
+        return reachedWindow || me.hasWon() ? 1 : 0;
+    }
+
     boolean decide(MCTSPlayer player, Game sim, NextAction decision) {
+        if (forecasting) {
+            if (expired() || ++forecastSteps > 128) {
+                sim.pause();
+            } else if (decision == NextAction.PRIORITY) {
+                if (sim.getTurnNum() > firstTurn && actor.equals(sim.getActivePlayerId())
+                        && sim.getTurnStepType() == mage.constants.PhaseStep.PRECOMBAT_MAIN) {
+                    reachedWindow = true;
+                    sim.pause();
+                } else {
+                    player.pass(sim);
+                }
+            } else if (decision == NextAction.SELECT_BLOCKERS && !CombatProbe.validBlocks(sim, player)) {
+                sim.pause();
+            }
+            return false;
+        }
         if (probe != null) {
             return probe.decide(player, sim, decision);
         }
@@ -935,6 +1031,10 @@ final class MCTSExecutor {
             return false;
         }
         furthest = Math.max(furthest, offset + 1);
+        if (!verifying && decision == NextAction.PRIORITY && sim.getStack().size() <= resolutionDepth) {
+            sim.pause();
+            return false;
+        }
         if ((quick || plan != null && actions >= plan.actions) && decision == NextAction.PRIORITY) {
             player.pass(sim);
             return false;

@@ -348,6 +348,13 @@ final class MadTurnSearch {
     }
 
     void request(Game game, UUID actor, boolean attack) {
+        if (checkingTransition) {
+            // No speculative declarations during a passive transition.
+            if (timedOut()) {
+                game.pause();
+            }
+            return;
+        }
         pending = new Decision(actor, attack, null);
         game.pause();
     }
@@ -440,7 +447,8 @@ final class MadTurnSearch {
     void priority(Game game, UUID actor) {
         if (checkingTransition) {
             if (timedOut() || ++priorities > 64
-                    || game.getTurnStepType() == PhaseStep.PRECOMBAT_MAIN) {
+                    || (perspective.equals(game.getActivePlayerId())
+                    && game.getTurnStepType() == PhaseStep.PRECOMBAT_MAIN)) {
                 game.pause();
             } else {
                 game.getPlayer(actor).pass(game);
@@ -569,14 +577,28 @@ final class MadTurnSearch {
         if (reply.getState().getTurnMods().useNextExtraTurn() != null) {
             return false;
         }
-        advanceTurn(reply, perspective);
         checkingTransition = true;
+        int savedPriorities = priorities;
         priorities = 0;
         try {
+            if (perspective.equals(game.getActivePlayerId())) {
+                UUID opponent = game.getOpponents(perspective, true).stream().findFirst().orElse(null);
+                if (opponent == null) {
+                    return false;
+                }
+                advanceTurn(reply, opponent);
+                reply.getTurn().play(reply, reply.getPlayer(opponent));
+                if (reply.isPaused() || timedOut() || reply.checkIfGameIsOver()
+                        || reply.getState().getTurnMods().useNextExtraTurn() != null) {
+                    return false;
+                }
+            }
+            advanceTurn(reply, perspective);
             reply.getTurn().play(reply, reply.getPlayer(perspective));
             return reply.getTotalErrorsCount() == game.getTotalErrorsCount()
                     && reply.getPlayer(perspective).hasLost();
         } finally {
+            priorities = savedPriorities;
             checkingTransition = false;
         }
     }
@@ -589,7 +611,7 @@ final class MadTurnSearch {
             return 0; // any surviving defense refutes forced lethal
         }
         if (!counterattack && game.getTurnNum() == firstTurn && game.getPlayers().size() == 2
-                && !perspective.equals(game.getActivePlayerId()) && !game.getState().isExtraTurn()
+                && !game.getState().isExtraTurn()
                 && !game.checkIfGameIsOver() && !exhausted() && newPending(game)
                 && losesAtTransition(game)) {
             return GameStateEvaluator2.LOSE_GAME_SCORE;
@@ -819,6 +841,12 @@ final class MadTurnSearch {
                 // the immediate score is inflated by incidental changes.
                 if (audit != null && move.play.getTargets().isEmpty()
                         && ResolutionAudit.pending(sim, audit.source) && !sim.checkIfGameIsOver()) {
+                    continue;
+                }
+                // A selection may look profitable before its delayed cost
+                // resolves. Leave it to the continuation search, which can
+                // verify the outcome through the next own upkeep.
+                if (!(move.play instanceof PassAbility) && !sim.checkIfGameIsOver() && newPending(sim)) {
                     continue;
                 }
                 value = evaluate(sim, actor);

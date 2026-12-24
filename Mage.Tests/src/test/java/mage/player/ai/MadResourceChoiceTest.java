@@ -30,7 +30,7 @@ public class MadResourceChoiceTest extends CardTestPlayerBaseWithAIHelps {
     }
 
     @Test
-    public void valueSelectionEvenIfAllOfferedCardsAreRejected() {
+    public void valueFilteringBeforeReplacementDraw() {
         checkSelection("Preordain");
     }
 
@@ -67,6 +67,23 @@ public class MadResourceChoiceTest extends CardTestPlayerBaseWithAIHelps {
         runCode("actual attack", 1, PRECOMBAT_MAIN, playerA, (info, player, game) -> {
             MadTurnSearch.Result best = search(game, player.getId(), 256, 1);
             assertFalse(best.play instanceof PassAbility);
+        });
+        setStopAt(1, BEGIN_COMBAT);
+        execute();
+    }
+
+    @Test
+    public void rejectSelectionThatLosesAfterAnInterveningTurn() {
+        addCard(BATTLEFIELD, playerA, "Island");
+        addCard(HAND, playerA, "Summoner's Pact");
+        addCard(HAND, playerA, "Ponder");
+        addCard(LIBRARY, playerA, "Grizzly Bears", 8);
+        runCode("next own upkeep", 1, PRECOMBAT_MAIN, playerA, (info, player, game) -> {
+            MadTurnSearch.Result best = search(game, player.getId(), 256, 0);
+            assertFalse(best.play instanceof PassAbility);
+            assertEquals("Ponder", game.getCard(best.play.getSourceId()).getName());
+            assertTrue(best.alternatives.stream().anyMatch(r -> r.value ==
+                    mage.player.ai.score.GameStateEvaluator2.LOSE_GAME_SCORE));
         });
         setStopAt(1, BEGIN_COMBAT);
         execute();

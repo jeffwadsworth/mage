@@ -112,6 +112,8 @@ final class MadTurnSearch {
     private boolean awaitingMain;
     private boolean combatFinished;
     private boolean checkingTransition;
+    private boolean reserveReply;
+    private Integer passiveScore;
     private final Set<UUID> originalDelayed = new HashSet<>();
 
     void loadScores(Map<String, Integer> history) {
@@ -489,6 +491,10 @@ final class MadTurnSearch {
                 return;
             }
         }
+        if (reserveReply && depthLeft == 1 && perspective.equals(actor)) {
+            game.getPlayer(actor).pass(game);
+            return;
+        }
         if (depthLeft <= 0) {
             if (!counterattack) {
                 deeper = true;
@@ -817,12 +823,12 @@ final class MadTurnSearch {
                 }
                 value = evaluate(sim, actor);
                 if (!(move.play instanceof PassAbility) && !sim.checkIfGameIsOver()
-                        && (spentTarget(game, sim, move.play)
+                        && (game.getPermanent(move.play.getSourceId()) != null
+                        || spentTarget(game, sim, move.play)
                         || game.getTurnStepType() == PhaseStep.POSTCOMBAT_MAIN)) {
-                    // A short preview cannot demonstrate a follow-up after
-                    // combat or use a target spent as payment. Compare both
-                    // copies after expiry so unrelated changes cancel. Deeper
-                    // searches can still demonstrate a productive sequence.
+                    // Do not credit temporary improvements to an activation
+                    // until a continuation demonstrates a use. Expire both
+                    // positions so unrelated changes cancel.
                     Game baseline = copy(game);
                     int before = evaluate(baseline, actor);
                     baseline.getState().removeEotEffects(baseline);
@@ -842,9 +848,20 @@ final class MadTurnSearch {
                     setupSource = move.play.getSourceId();
                     pendingSetup = usedSetup = false;
                 }
+                // If a reply made passing worse than the passive baseline,
+                // compare the activation at equal depth. Reserve the final
+                // action for a reply so repeated payments cannot hide it.
+                boolean savedReply = reserveReply;
+                if (root && depth > 0 && passiveScore != null && rootPass != null
+                        && rootPass < passiveScore && move.play != null && !(move.play instanceof PassAbility)
+                        && game.getPermanent(move.play.getSourceId()) != null) {
+                    nextDepth = depth;
+                    reserveReply = true;
+                }
                 try {
                     value = finish(sim, nextDepth, lower, beta);
                 } finally {
+                    reserveReply = savedReply;
                     if (observe) {
                         setupSource = null;
                     }
@@ -866,6 +883,9 @@ final class MadTurnSearch {
             boolean winning = value == (maximize ? GameStateEvaluator2.WIN_GAME_SCORE : GameStateEvaluator2.LOSE_GAME_SCORE);
             if (root && move.play instanceof PassAbility) {
                 rootPass = value;
+                if (depth == 0 && !previewContinuation) {
+                    passiveScore = value;
+                }
             }
             // A deeper pass may postpone the same sequence until later.
             // Compare with passing on the same remaining action budget
@@ -964,7 +984,8 @@ final class MadTurnSearch {
             // The first two cards restore options. With a stocked hand,
             // the marginal value drops, especially for life-paid draws.
             int adjustment = -100 * reserve + 65 * cards + 40 * Math.min(2, cards);
-            // A selected next draw is worth less than a card already in hand.
+            // Give bounded credit for selection, below the value of a
+            // whole extra card. Do not stack credits for repeated choices.
             if (current.getId().equals(player) && current instanceof SimulatedPlayer2
                     && ((SimulatedPlayer2) current).hasSelectedDraw(game)) {
                 adjustment += 45;

@@ -13,6 +13,7 @@ import mage.abilities.effects.common.continuous.BoostTargetEffect;
 import mage.abilities.effects.common.continuous.GainAbilityTargetEffect;
 import mage.abilities.effects.common.counter.AddCountersTargetEffect;
 import mage.cards.Card;
+import mage.cards.Cards;
 import mage.constants.Zone;
 import mage.constants.Outcome;
 import mage.game.Game;
@@ -22,6 +23,7 @@ import mage.players.Player;
 import mage.players.PlayerImpl;
 import mage.target.Target;
 import mage.target.TargetAmount;
+import mage.target.TargetCard;
 import mage.target.common.TargetCardInLibrary;
 import org.apache.log4j.Logger;
 
@@ -38,6 +40,52 @@ public final class SimulatedPlayer2 extends MadPlayer {
 
     // A search only improves the next draw while the selected card is still on top.
     private UUID searchedCard;
+    private UUID choiceAbility;
+    private final Set<UUID> selected = new HashSet<>();
+
+    // Observe only choices already offered to this player. The selected
+    // object may enter the hand directly, or the same resolution may draw
+    // a replacement after the player rejects all the offered options.
+    private void observeChoice(Cards cards, TargetCard target, Ability source, Game game) {
+        if (source == null || cards == null || cards.size() < 2) {
+            return;
+        }
+        for (UUID id : cards) {
+            if (game.getState().getZone(id) != Zone.LIBRARY || !getId().equals(game.getOwnerId(id))) {
+                return;
+            }
+        }
+        choiceAbility = source.getId();
+        selected.addAll(target.getTargets());
+    }
+
+    @Override
+    public boolean choose(Outcome outcome, Cards cards, TargetCard target, Ability source, Game game) {
+        boolean result = super.choose(outcome, cards, target, source, game);
+        observeChoice(cards, target, source, game);
+        return result;
+    }
+
+    @Override
+    public boolean chooseTarget(Outcome outcome, Cards cards, TargetCard target, Ability source, Game game) {
+        boolean result = super.chooseTarget(outcome, cards, target, source, game);
+        observeChoice(cards, target, source, game);
+        return result;
+    }
+
+    @Override
+    public int drawCards(int num, Ability source, Game game, mage.game.events.GameEvent event) {
+        if (choiceAbility == null || source == null || !choiceAbility.equals(source.getId())) {
+            return super.drawCards(num, source, game, event);
+        }
+        choiceAbility = null;
+        Set<UUID> before = new HashSet<>(getHand());
+        int drawn = super.drawCards(num, source, game, event);
+        if (drawn > 0) {
+            getHand().stream().filter(id -> !before.contains(id)).forEach(selected::add);
+        }
+        return drawn;
+    }
 
     @Override
     public boolean searchLibrary(TargetCardInLibrary target, Ability source, Game game, UUID targetPlayerId) {
@@ -49,6 +97,9 @@ public final class SimulatedPlayer2 extends MadPlayer {
     }
 
     boolean hasSelectedDraw(Game game) {
+        if (!selected.isEmpty() && !Collections.disjoint(selected, getHand())) {
+            return true;
+        }
         if (searchedCard == null || getLibrary().size() == 0) {
             return false;
         }
@@ -69,6 +120,8 @@ public final class SimulatedPlayer2 extends MadPlayer {
     public SimulatedPlayer2(final SimulatedPlayer2 player) {
         super(player);
         this.searchedCard = player.searchedCard;
+        choiceAbility = player.choiceAbility;
+        selected.addAll(player.selected);
         this.isSimulatedPlayer = player.isSimulatedPlayer;
         this.originalPlayer = player.originalPlayer.copy();
     }
@@ -83,6 +136,9 @@ public final class SimulatedPlayer2 extends MadPlayer {
         this.originalPlayer = simPlayer.originalPlayer.copy();
         super.restore(simPlayer);
         this.searchedCard = simPlayer.searchedCard;
+        choiceAbility = simPlayer.choiceAbility;
+        selected.clear();
+        selected.addAll(simPlayer.selected);
     }
 
     @Override
